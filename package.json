@@ -4,15 +4,18 @@
   "description": "Complete Xerox Ordering, Multi-Printer Automation & Shop Management System",
   "main": "server/server.js",
   "scripts": {
-    "start": "concurrently \"npm run start:server\" \"npm run start:client\"",
-    "start:server": "cd server && npm start",
-    "start:client": "cd client && npm run dev",
-    "start:agent": "cd printer-agent && npm start",
-    "pair:agent": "cd printer-agent && npm run pair",
-    "test:print": "cd printer-agent && npm run test-print",
-    "build": "cd client && npm run build",
-    "seed": "cd server && npm run seed",
-    "migrate": "cd server && npm run migrate"
+    "dev": "concurrently -k -n \"BACKEND,FRONTEND\" -c \"cyan,green\" \"npm --prefix server start\" \"npm --prefix client run dev -- --host --open\"",
+    "dev:agent": "concurrently -k -n \"BACKEND,FRONTEND,AGENT\" -c \"cyan,green,magenta\" \"npm --prefix server start\" \"npm --prefix client run dev -- --host --open\" \"npm --prefix printer-agent start\"",
+    "start": "npm run dev",
+    "start:server": "npm --prefix server start",
+    "start:client": "npm --prefix client run dev",
+    "start:agent": "npm --prefix printer-agent start",
+    "pair:agent": "npm --prefix printer-agent run pair",
+    "test:print": "npm --prefix printer-agent run test-print",
+    "setup": "npm install && npm --prefix server install && npm --prefix client install && npm --prefix printer-agent install",
+    "build": "npm --prefix client run build",
+    "seed": "npm --prefix server run seed",
+    "migrate": "npm --prefix server run migrate"
   },
   "keywords": [
     "xerox",
@@ -22,7 +25,7 @@
     "windows-printing",
     "pos"
   ],
-  "author": "Yash Xerox Engineering",
+  "author": "Hardik Prajapati",
   "license": "ISC",
   "devDependencies": {
     "concurrently": "^9.1.2"

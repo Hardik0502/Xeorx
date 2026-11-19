@@ -63,22 +63,26 @@ A production-grade, commercial digital Xerox and print shop management system. C
 
 ## Quick Start & Running the Project
 
-### 1. Start Server and Frontend Concurrently
-From the project root:
+### 1. Launch the Application in VS Code
+Open the project root directory in VS Code terminal and run:
 ```powershell
-npm start
+npm run dev
 ```
-This runs:
-- **Backend API & WebSockets:** `http://localhost:5000`
-- **Customer Website:** `http://localhost:5173/`
-- **Owner Dashboard:** `http://localhost:5173/yashxerox-dashboard`
+This runs both the Backend Server and the React Frontend concurrently:
+- 🌐 **Customer Website:** `http://localhost:5173/` (automatically opens in your browser)
+- ⚙️ **Owner Dashboard:** `http://localhost:5173/yashxerox-dashboard`
+- 📡 **Backend API & WebSockets Engine:** `http://localhost:5000`
 
-### 2. Start the Windows Printer Agent
-In a separate terminal window:
+### 2. Run with Windows Printer Agent (All 3 in 1 Command)
+To launch the Backend, Frontend, and the Windows Hardware Printer Agent simultaneously:
+```powershell
+npm run dev:agent
+```
+Or run the printer agent separately:
 ```powershell
 npm run start:agent
 ```
-The agent will connect to `http://localhost:5000`, detect all local Windows print drivers, and start listening for approved orders.
+The agent connects to `http://localhost:5000`, discovers all physical Windows print drivers, and listens for approved print jobs.
 
 ### 3. Log In to the Owner Dashboard
 - **URL:** `http://localhost:5173/yashxerox-dashboard`
