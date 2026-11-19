@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Production Builds
+dist/
+build/
+*/dist/
+
+# Uploads & Temp Spoolers
+uploads/
+*/uploads/
+spool/
+*/spool/
+data/
+*/data/
+logs/
+*/logs/
+
+# Environment Variables & Local Config
+.env
+*/.env
+.agent-config.json
+*/.agent-config.json
+
+# System & Editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
+scratch/

@@ -1,0 +1,30 @@
+{
+  "name": "yash-xerox",
+  "version": "1.0.0",
+  "description": "Complete Xerox Ordering, Multi-Printer Automation & Shop Management System",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "concurrently \"npm run start:server\" \"npm run start:client\"",
+    "start:server": "cd server && npm start",
+    "start:client": "cd client && npm run dev",
+    "start:agent": "cd printer-agent && npm start",
+    "pair:agent": "cd printer-agent && npm run pair",
+    "test:print": "cd printer-agent && npm run test-print",
+    "build": "cd client && npm run build",
+    "seed": "cd server && npm run seed",
+    "migrate": "cd server && npm run migrate"
+  },
+  "keywords": [
+    "xerox",
+    "printing",
+    "multi-printer",
+    "automation",
+    "windows-printing",
+    "pos"
+  ],
+  "author": "Yash Xerox Engineering",
+  "license": "ISC",
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
