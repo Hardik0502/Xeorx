@@ -1,7 +1,12 @@
 import axios from 'axios';
 
+// Compute base API URL: support production Vercel deployment with VITE_API_URL or default to /api
+const envApiUrl = import.meta.env.VITE_API_URL;
+const rawBase = envApiUrl ? envApiUrl.trim().replace(/\/+$/, '') : '';
+const apiBase = rawBase ? (rawBase.endsWith('/api') ? rawBase : `${rawBase}/api`) : '/api';
+
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: apiBase,
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
@@ -43,7 +48,7 @@ export const orderApi = {
   deleteOperationalHistory: (data) => api.post('/orders/delete-operational-history', data),
   exportOrdersCsvUrl: (params = {}) => {
     const query = new URLSearchParams(params).toString();
-    return `/api/orders/export-csv?${query}`;
+    return `${apiBase}/orders/export-csv?${query}`;
   },
 };
 
@@ -142,7 +147,7 @@ export const earningsApi = {
   getEarnings: (params) => api.get('/earnings', { params }),
   exportCsvUrl: (params = {}) => {
     const query = new URLSearchParams(params).toString();
-    return `/api/earnings/export-csv?${query}`;
+    return `${apiBase}/earnings/export-csv?${query}`;
   },
 };
 
