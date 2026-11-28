@@ -35,49 +35,20 @@ function getDefaultStore() {
       shop_code: 'YX-SHOP',
     },
     services: [
-      { id: 1, name: 'B&W Xerox / A4 Print', code: 'bw_a4', category: 'print', price: 1.00, unit: 'page', is_default: true, min_qty: 1, is_active: true },
-      { id: 2, name: 'Colour Xerox / A4 Print', code: 'colour_a4', category: 'print', price: 10.00, unit: 'page', is_default: false, min_qty: 1, is_active: true },
-      { id: 3, name: 'B&W A3 Print', code: 'bw_a3', category: 'print', price: 3.00, unit: 'page', is_default: false, min_qty: 1, is_active: true },
-      { id: 4, name: 'Colour A3 Print', code: 'colour_a3', category: 'print', price: 15.00, unit: 'page', is_default: false, min_qty: 1, is_active: true },
-      { id: 5, name: 'Legal B&W Print', code: 'legal_bw', category: 'print', price: 2.00, unit: 'page', is_default: false, min_qty: 1, is_active: true },
-      { id: 6, name: 'A5 Xerox / B&W', code: 'a5_bw', category: 'print', price: 1.00, unit: 'page', is_default: false, min_qty: 1, is_active: true },
-      { id: 7, name: 'Spiral Binding', code: 'binding_spiral', category: 'finishing', price: 30.00, unit: 'book', is_default: false, min_qty: 1, is_active: true },
-      { id: 8, name: 'Soft / Book Binding', code: 'binding_soft', category: 'finishing', price: 50.00, unit: 'book', is_default: false, min_qty: 1, is_active: true },
+      { id: 1, name: 'B&W Xerox / A4 Print', code: 'bw_a4', category: 'print', price_per_unit: 1.00, price: 1.00, unit_type: 'page', unit: 'page', is_default: true, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 2, name: 'Colour Xerox / A4 Print', code: 'colour_a4', category: 'print', price_per_unit: 10.00, price: 10.00, unit_type: 'page', unit: 'page', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 3, name: 'B&W A3 Print', code: 'bw_a3', category: 'print', price_per_unit: 3.00, price: 3.00, unit_type: 'page', unit: 'page', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 4, name: 'Colour A3 Print', code: 'colour_a3', category: 'print', price: 20.00, price: 20.00, unit_type: 'page', unit: 'page', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 5, name: 'B&W A5 Print', code: 'bw_a5', category: 'print', price_per_unit: 1.00, price: 1.00, unit_type: 'page', unit: 'page', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 6, name: 'Colour A5 Print', code: 'colour_a5', category: 'print', price_per_unit: 8.00, price: 8.00, unit_type: 'page', unit: 'page', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 7, name: 'Legal B&W Print', code: 'bw_legal', category: 'print', price_per_unit: 1.50, price: 1.50, unit_type: 'page', unit: 'page', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 8, name: 'Legal Colour Print', code: 'colour_legal', category: 'print', price_per_unit: 12.00, price: 12.00, unit_type: 'page', unit: 'page', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 9, name: 'Spiral Binding', code: 'spiral_binding', category: 'binding', price_per_unit: 30.00, price: 30.00, unit_type: 'book', unit: 'book', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 10, name: 'Book Binding', code: 'book_binding', category: 'binding', price_per_unit: 50.00, price: 50.00, unit_type: 'book', unit: 'book', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 11, name: 'Hard Binding', code: 'hard_binding', category: 'binding', price_per_unit: 80.00, price: 80.00, unit_type: 'book', unit: 'book', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
+      { id: 12, name: 'Document Lamination', code: 'lamination', category: 'lamination', price_per_unit: 20.00, price: 20.00, unit_type: 'item', unit: 'item', is_default: false, min_quantity: 1, min_qty: 1, is_enabled: true, is_active: true },
     ],
-    printers: [
-      {
-        id: 1,
-        name: 'HP LaserJet Pro M404n (B&W)',
-        model: 'LaserJet Pro M404n',
-        connection_type: 'usb',
-        windows_printer_name: 'HP LaserJet Pro M404n',
-        status: 'idle',
-        is_default: true,
-        is_online: true,
-        ppm_speed: 38,
-        is_default_bw: true,
-        is_default_colour: false,
-        role: 'bw',
-        supported_sizes: ['A4', 'Legal', 'A5'],
-        capabilities: { bw: true, colour: false, duplex: true, sizes: ['A4', 'Legal', 'A5'] },
-      },
-      {
-        id: 2,
-        name: 'Epson L8050 Photo / Colour',
-        model: 'EcoTank L8050',
-        connection_type: 'wifi',
-        windows_printer_name: 'Epson L8050 Series',
-        status: 'idle',
-        is_default: false,
-        is_online: true,
-        ppm_speed: 22,
-        is_default_bw: false,
-        is_default_colour: true,
-        role: 'colour',
-        supported_sizes: ['A4', 'A3', 'Legal', 'A5'],
-        capabilities: { bw: true, colour: true, duplex: false, sizes: ['A4', 'A3', 'Legal', 'A5'] },
-      },
-    ],
+    printers: [], // No fake printers!
     orders: [],
     dailyEarnings: [
       {
@@ -103,7 +74,27 @@ function loadStore() {
   try {
     if (fs.existsSync(DATA_FILE)) {
       const content = fs.readFileSync(DATA_FILE, 'utf-8');
-      inMemoryStore = JSON.parse(content);
+      const loaded = JSON.parse(content);
+      // Clean up any stale fake printers
+      if (Array.isArray(loaded.printers)) {
+        loaded.printers = loaded.printers.filter(
+          (p) => !p.name?.includes('Epson L8050') && !p.name?.includes('HP LaserJet Pro') && !p.name?.includes('Xerox Shop')
+        );
+      }
+      // Guarantee both naming conventions on all services
+      if (Array.isArray(loaded.services)) {
+        loaded.services = loaded.services.map((s) => ({
+          ...s,
+          price_per_unit: parseFloat(s.price_per_unit ?? s.price ?? 1.0),
+          price: parseFloat(s.price_per_unit ?? s.price ?? 1.0),
+          unit_type: s.unit_type || s.unit || 'page',
+          unit: s.unit_type || s.unit || 'page',
+          is_enabled: s.is_enabled !== undefined ? Boolean(s.is_enabled) : (s.is_active !== undefined ? Boolean(s.is_active) : true),
+          is_active: s.is_enabled !== undefined ? Boolean(s.is_enabled) : (s.is_active !== undefined ? Boolean(s.is_active) : true),
+          min_quantity: parseInt(s.min_quantity ?? s.min_qty, 10) || 1,
+        }));
+      }
+      inMemoryStore = loaded;
       return inMemoryStore;
     }
   } catch (e) {
@@ -118,9 +109,7 @@ function saveStore(store) {
   inMemoryStore = store;
   try {
     fs.writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), 'utf-8');
-  } catch (e) {
-    // /tmp might be unavailable or read-only in some environments
-  }
+  } catch (e) {}
 }
 
 // Token Helpers
@@ -288,16 +277,24 @@ export default async function handler(req, res) {
     }
     if (req.method === 'POST') {
       const body = await parseBody(req);
+      const price = parseFloat(body.pricePerUnit || body.price_per_unit || body.price) || 1;
+      const unit = body.unitType || body.unit_type || body.unit || 'page';
+      const isEnabled = body.isEnabled !== undefined ? Boolean(body.isEnabled) : (body.is_enabled !== undefined ? Boolean(body.is_enabled) : true);
+
       const newService = {
         id: Date.now(),
-        name: body.name || 'New Service',
+        name: body.name || 'New Custom Service',
         code: body.code || `srv_${Date.now()}`,
         category: body.category || 'print',
-        price: parseFloat(body.price) || 1,
-        unit: body.unit || 'page',
+        price_per_unit: price,
+        price: price,
+        unit_type: unit,
+        unit: unit,
         is_default: Boolean(body.is_default),
+        min_quantity: 1,
         min_qty: 1,
-        is_active: true,
+        is_enabled: isEnabled,
+        is_active: isEnabled,
       };
       store.services.push(newService);
       saveStore(store);
@@ -310,7 +307,17 @@ export default async function handler(req, res) {
     const body = await parseBody(req);
     const idx = store.services.findIndex((s) => s.id === id);
     if (idx !== -1) {
-      store.services[idx] = { ...store.services[idx], ...body };
+      const updatedPrice = parseFloat(body.price_per_unit ?? body.price ?? store.services[idx].price_per_unit);
+      const isEnabled = body.is_enabled !== undefined ? Boolean(body.is_enabled) : (body.is_active !== undefined ? Boolean(body.is_active) : store.services[idx].is_enabled);
+
+      store.services[idx] = {
+        ...store.services[idx],
+        ...body,
+        price_per_unit: updatedPrice,
+        price: updatedPrice,
+        is_enabled: isEnabled,
+        is_active: isEnabled,
+      };
       saveStore(store);
       return res.status(200).json({ success: true, service: store.services[idx] });
     }
@@ -327,7 +334,21 @@ export default async function handler(req, res) {
   if (pathname === '/bulk-update' && req.method === 'PUT') {
     const body = await parseBody(req);
     if (body.settings) store.settings = { ...store.settings, ...body.settings };
-    if (Array.isArray(body.services)) store.services = body.services;
+    if (Array.isArray(body.services)) {
+      store.services = body.services.map((s) => {
+        const p = parseFloat(s.price_per_unit ?? s.price ?? 1.0);
+        const en = s.is_enabled !== undefined ? Boolean(s.is_enabled) : (s.is_active !== undefined ? Boolean(s.is_active) : true);
+        return {
+          ...s,
+          price_per_unit: p,
+          price: p,
+          unit_type: s.unit_type || s.unit || 'page',
+          unit: s.unit_type || s.unit || 'page',
+          is_enabled: en,
+          is_active: en,
+        };
+      });
+    }
     saveStore(store);
     return res.status(200).json({ success: true, settings: store.settings, services: store.services });
   }
@@ -337,16 +358,26 @@ export default async function handler(req, res) {
   // -------------------------------------------------------------
   if (pathname === '/orders') {
     if (req.method === 'GET') {
-      const pending = store.orders.filter((o) => o.status === 'pending').length;
-      const printing = store.orders.filter((o) => o.status === 'printing' || o.status === 'accepted').length;
-      const completed = store.orders.filter((o) => o.status === 'completed').length;
-      const totalRevenue = store.orders
+      const orders = (store.orders || []).map((o) => ({
+        ...o,
+        token_number: o.token_number || o.tokenNumber,
+        customer_name: o.customer_name || o.customerName || 'Walk-in Customer',
+        total_pages: o.total_pages ?? o.totalPages ?? 1,
+        total_copies: o.total_copies ?? o.totalCopies ?? 1,
+        total_estimated_price: o.total_estimated_price ?? o.totalCost ?? o.total_cost ?? '0.00',
+        created_at: o.created_at || o.createdAt || new Date().toISOString(),
+      }));
+
+      const pending = orders.filter((o) => o.status === 'pending').length;
+      const printing = orders.filter((o) => o.status === 'printing' || o.status === 'accepted').length;
+      const completed = orders.filter((o) => o.status === 'completed').length;
+      const totalRevenue = orders
         .filter((o) => o.status === 'completed')
-        .reduce((sum, o) => sum + (parseFloat(o.totalCost) || 0), 0);
+        .reduce((sum, o) => sum + (parseFloat(o.total_estimated_price || o.totalCost) || 0), 0);
 
       return res.status(200).json({
         success: true,
-        orders: store.orders,
+        orders,
         summary: {
           pending_count: pending,
           printing_count: printing,
@@ -356,7 +387,7 @@ export default async function handler(req, res) {
         pagination: {
           totalPages: 1,
           currentPage: 1,
-          totalCount: store.orders.length,
+          totalCount: orders.length,
         },
       });
     }
@@ -373,18 +404,88 @@ export default async function handler(req, res) {
       const tokenNumber = `YX-${store.dailyTokenCounter.seq}`;
       const trackingToken = 'trk_' + crypto.randomBytes(12).toString('hex');
 
+      // Accurately parse documents and compute costs
+      let calculatedPages = 0;
+      let calculatedCopies = 0;
+      let calculatedCost = 0;
+
+      const formattedDocs = (body.documents || []).map((doc, idx) => {
+        const s = doc.printSettings || doc.print_settings || {};
+        const pages = parseInt(doc.pageCount || doc.page_count, 10) || 1;
+        const copies = parseInt(s.copies, 10) || 1;
+        calculatedPages += pages * copies;
+        calculatedCopies += copies;
+
+        const isColour = s.colour === 'colour';
+        const size = ((s.paperSize || 'A4') + '').toUpperCase();
+        let serviceCode = isColour ? 'colour_a4' : 'bw_a4';
+        if (size === 'A3') serviceCode = isColour ? 'colour_a3' : 'bw_a3';
+        else if (size === 'A5') serviceCode = isColour ? 'colour_a5' : 'bw_a5';
+        else if (size === 'LEGAL') serviceCode = isColour ? 'colour_legal' : 'bw_legal';
+
+        const svc = store.services.find((srv) => srv.code === serviceCode);
+        const rate = svc ? parseFloat(svc.price_per_unit || svc.price || (isColour ? 10 : 1)) : (isColour ? 10 : 1);
+        const billableSheets = s.sides === 'double' ? Math.ceil(pages / 2) : pages;
+        let docCost = billableSheets * copies * rate;
+
+        if (s.binding && s.binding !== 'none') {
+          const bSvc = store.services.find((srv) => srv.code === s.binding || srv.code.includes(s.binding));
+          const bPrice = bSvc ? parseFloat(bSvc.price_per_unit || bSvc.price || 30) : 30;
+          docCost += bPrice;
+        }
+        calculatedCost += docCost;
+
+        const docName = doc.name || doc.originalName || doc.original_name || `Document ${idx + 1}.pdf`;
+
+        return {
+          id: Date.now() + idx,
+          original_name: docName,
+          originalName: docName,
+          document_name: docName,
+          name: docName,
+          stored_filename: doc.storedFilename || doc.stored_filename || `doc_${Date.now()}_${idx}.pdf`,
+          file_path: doc.filePath || doc.file_path || '',
+          file_size_bytes: doc.fileSizeBytes || doc.file_size_bytes || 1024,
+          mime_type: doc.mimeType || doc.mime_type || 'application/pdf',
+          page_count: pages,
+          pageCount: pages,
+          print_settings: typeof s === 'string' ? s : JSON.stringify(s),
+          printSettings: s,
+          colour_mode: s.colour || 'bw',
+          paper_size: s.paperSize || 'A4',
+          sides: s.sides || 'single',
+          copies: copies,
+        };
+      });
+
+      const finalPages = calculatedPages > 0 ? calculatedPages : (parseInt(body.totalPages, 10) || 1);
+      const finalCopies = calculatedCopies > 0 ? calculatedCopies : 1;
+      const finalCost = calculatedCost > 0 ? calculatedCost : (parseFloat(body.totalCost) || (finalPages * 1.0));
+
+      const nowIso = new Date().toISOString();
+      const customerName = body.customerName || body.customer_name || 'Walk-in Customer';
+
       const newOrder = {
         id: Date.now(),
-        tokenNumber,
-        trackingToken,
-        customerName: body.customerName || 'Walk-in Customer',
-        customerPhone: body.customerPhone || '',
-        customerNotes: body.customerNotes || '',
+        token_number: tokenNumber,
+        tokenNumber: tokenNumber,
+        tracking_token: trackingToken,
+        trackingToken: trackingToken,
+        customer_name: customerName,
+        customerName: customerName,
+        customer_phone: body.customerPhone || body.customer_phone || '',
+        customerPhone: body.customerPhone || body.customer_phone || '',
         status: 'pending',
-        totalPages: parseInt(body.totalPages, 10) || 1,
-        totalCost: parseFloat(body.totalCost) || 5.0,
-        documents: body.documents || [],
-        createdAt: new Date().toISOString(),
+        total_pages: finalPages,
+        totalPages: finalPages,
+        total_copies: finalCopies,
+        totalCopies: finalCopies,
+        total_estimated_price: finalCost.toFixed(2),
+        total_cost: finalCost,
+        totalCost: finalCost,
+        documents: formattedDocs,
+        created_at: nowIso,
+        createdAt: nowIso,
       };
 
       store.orders.unshift(newOrder);
@@ -401,7 +502,7 @@ export default async function handler(req, res) {
 
   if (pathname.startsWith('/orders/track/')) {
     const trk = pathname.replace('/orders/track/', '');
-    const order = store.orders.find((o) => o.trackingToken === trk);
+    const order = store.orders.find((o) => o.trackingToken === trk || o.tracking_token === trk);
     if (order) {
       return res.status(200).json({ success: true, order });
     }
@@ -425,6 +526,7 @@ export default async function handler(req, res) {
     if (order) {
       order.status = 'completed';
       order.completedAt = new Date().toISOString();
+      order.completed_at = order.completedAt;
 
       // Update daily earnings
       const today = new Date().toISOString().split('T')[0];
@@ -441,8 +543,8 @@ export default async function handler(req, res) {
         store.dailyEarnings.unshift(dayRecord);
       }
       dayRecord.completed_orders_count += 1;
-      dayRecord.total_revenue += parseFloat(order.totalCost) || 0;
-      dayRecord.total_pages_printed += parseInt(order.totalPages, 10) || 0;
+      dayRecord.total_revenue += parseFloat(order.total_estimated_price || order.totalCost) || 0;
+      dayRecord.total_pages_printed += parseInt(order.total_pages || order.totalPages, 10) || 0;
 
       saveStore(store);
       return res.status(200).json({ success: true, order, message: 'Order marked completed' });
@@ -457,6 +559,7 @@ export default async function handler(req, res) {
     if (order) {
       order.status = 'rejected';
       order.rejectionReason = body.rejectionReason || 'Cancelled by shop owner';
+      order.rejection_reason = order.rejectionReason;
       saveStore(store);
       return res.status(200).json({ success: true, order, message: 'Order rejected' });
     }
@@ -469,12 +572,16 @@ export default async function handler(req, res) {
     return res.status(200).json({ success: true, message: 'Operational history cleared' });
   }
 
+  if (pathname.match(/^\/orders\/documents\/\d+\/download$/)) {
+    return res.status(200).send('Document content download stream');
+  }
+
   // -------------------------------------------------------------
   // PRINTERS ROUTES
   // -------------------------------------------------------------
   if (pathname === '/printers') {
     if (req.method === 'GET') {
-      return res.status(200).json({ success: true, printers: store.printers });
+      return res.status(200).json({ success: true, printers: store.printers || [] });
     }
     if (req.method === 'POST') {
       const body = await parseBody(req);
@@ -484,6 +591,7 @@ export default async function handler(req, res) {
         name: body.name || (isWifi ? `Wi-Fi Printer (${body.host || 'Network'})` : 'New Printer'),
         model: body.model || 'Standard Printer',
         connection_type: isWifi ? 'wifi' : (body.connectionType || 'usb'),
+        connectionType: isWifi ? 'wifi' : (body.connectionType || 'usb'),
         windows_printer_name: body.windowsPrinterName || body.name,
         host: body.host || '',
         port: body.port || 9100,
@@ -542,7 +650,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      printers: result,
+      printers: result, // Returns [] if no real printers configured
     });
   }
 
@@ -599,8 +707,8 @@ export default async function handler(req, res) {
   // -------------------------------------------------------------
   if (pathname === '/earnings') {
     const completedOrders = store.orders.filter((o) => o.status === 'completed');
-    const totalRevenue = completedOrders.reduce((sum, o) => sum + (parseFloat(o.totalCost) || 0), 0);
-    const totalPages = completedOrders.reduce((sum, o) => sum + (parseInt(o.totalPages, 10) || 0), 0);
+    const totalRevenue = completedOrders.reduce((sum, o) => sum + (parseFloat(o.total_estimated_price || o.totalCost) || 0), 0);
+    const totalPages = completedOrders.reduce((sum, o) => sum + (parseInt(o.total_pages || o.totalPages, 10) || 0), 0);
 
     return res.status(200).json({
       success: true,
@@ -619,8 +727,8 @@ export default async function handler(req, res) {
   // -------------------------------------------------------------
   if (pathname === '/analytics') {
     const completedOrders = store.orders.filter((o) => o.status === 'completed');
-    const todayRevenue = completedOrders.reduce((sum, o) => sum + (parseFloat(o.totalCost) || 0), 0);
-    const todayPages = completedOrders.reduce((sum, o) => sum + (parseInt(o.totalPages, 10) || 0), 0);
+    const todayRevenue = completedOrders.reduce((sum, o) => sum + (parseFloat(o.total_estimated_price || o.totalCost) || 0), 0);
+    const todayPages = completedOrders.reduce((sum, o) => sum + (parseInt(o.total_pages || o.totalPages, 10) || 0), 0);
 
     return res.status(200).json({
       success: true,
@@ -669,7 +777,7 @@ export default async function handler(req, res) {
       const body = await parseBody(req);
       store.qrSettings = { ...store.qrSettings, ...body };
       saveStore(store);
-      return res.status(200).json({ success: true, qrSettings: store.qrSettings });
+      return res.status(200).json({ success: true, qr: store.qrSettings, qrSettings: store.qrSettings });
     }
   }
 
@@ -680,7 +788,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       success: true,
       file: {
-        originalName: 'document.pdf',
+        originalName: 'Document.pdf',
         storedFilename: `doc_${Date.now()}.pdf`,
         filePath: `/uploads/doc_${Date.now()}.pdf`,
         fileSizeBytes: 1024 * 50,
@@ -690,7 +798,7 @@ export default async function handler(req, res) {
       },
       files: [
         {
-          originalName: 'document.pdf',
+          originalName: 'Document.pdf',
           storedFilename: `doc_${Date.now()}.pdf`,
           filePath: `/uploads/doc_${Date.now()}.pdf`,
           fileSizeBytes: 1024 * 50,

@@ -75,6 +75,7 @@ export default function OrdersDashboard() {
 
   // Real-time Incoming Order Alert Popup
   const [incomingOrderPopup, setIncomingOrderPopup] = useState(null);
+  const knownOrderIdsRef = useRef(new Set());
 
   // Real-time "Token Printed!" Popup Modal
   const [printedPopup, setPrintedPopup] = useState(null);
@@ -146,9 +147,30 @@ export default function OrdersDashboard() {
         date: dateScope === 'all' ? 'all' : undefined,
       });
       if (res.data.success) {
-        setOrders(res.data.orders);
+        const fetchedOrders = (res.data.orders || []).map((o) => ({
+          ...o,
+          token_number: o.token_number || o.tokenNumber,
+          customer_name: o.customer_name || o.customerName || 'Walk-in Customer',
+          total_pages: o.total_pages ?? o.totalPages ?? 1,
+          total_copies: o.total_copies ?? o.totalCopies ?? 1,
+          total_estimated_price: o.total_estimated_price ?? o.totalCost ?? o.total_cost ?? '0.00',
+          created_at: o.created_at || o.createdAt || new Date().toISOString(),
+        }));
+
+        // Detect new incoming pending orders for real-time popup
+        if (knownOrderIdsRef.current.size > 0) {
+          const freshPending = fetchedOrders.find(
+            (o) => o.status === 'pending' && !knownOrderIdsRef.current.has(o.id)
+          );
+          if (freshPending) {
+            setIncomingOrderPopup(freshPending);
+          }
+        }
+        fetchedOrders.forEach((o) => knownOrderIdsRef.current.add(o.id));
+
+        setOrders(fetchedOrders);
         setSummary(res.data.summary || {});
-        setTotalPages(res.data.pagination.totalPages || 1);
+        setTotalPages(res.data.pagination?.totalPages || 1);
       }
     } catch (err) {
       console.error('Fetch Orders Error:', err);
@@ -1200,15 +1222,15 @@ export default function OrdersDashboard() {
             <div className="flex items-center justify-between pb-3 border-b border-[#E5E1D6] mb-4">
               <div>
                 <h3 className="font-bold text-lg text-[#424D32] font-serif-accent">
-                  Order Details — #{selectedOrder.token_number}
+                  Order Details — #{selectedOrder.token_number || selectedOrder.tokenNumber || 'YX'}
                 </h3>
                 <span className="text-xs text-[#77786D]">
-                  Placed on {new Date(selectedOrder.created_at).toLocaleString('en-IN')}
+                  Placed on {selectedOrder.created_at || selectedOrder.createdAt ? new Date(selectedOrder.created_at || selectedOrder.createdAt).toLocaleString('en-IN') : new Date().toLocaleString('en-IN')}
                 </span>
               </div>
               <button
                 onClick={() => setSelectedOrder(null)}
-                className="p-1.5 text-[#77786D] hover:text-[#424D32] rounded-lg"
+                className="p-1.5 text-[#77786D] hover:text-[#424D32] rounded-lg cursor-pointer"
               >
                 ✕
               </button>
@@ -1218,46 +1240,51 @@ export default function OrdersDashboard() {
             <div className="bg-[#F8F6F0] p-4 rounded-xl border border-[#E5E1D6] grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs mb-4">
               <div>
                 <span className="text-[#77786D] block">Customer</span>
-                <span className="font-bold text-[#424D32]">{selectedOrder.customer_name}</span>
+                <span className="font-bold text-[#424D32]">{selectedOrder.customer_name || selectedOrder.customerName || 'Walk-in Customer'}</span>
               </div>
               <div>
                 <span className="text-[#77786D] block">Status</span>
-                <span className="font-bold uppercase text-[#424D32]">{selectedOrder.status}</span>
+                <span className="font-bold uppercase text-[#424D32]">{selectedOrder.status || 'PENDING'}</span>
               </div>
               <div>
                 <span className="text-[#77786D] block">Total Pages</span>
-                <span className="font-bold text-[#424D32]">{selectedOrder.total_pages}</span>
+                <span className="font-bold text-[#424D32]">{selectedOrder.total_pages ?? selectedOrder.totalPages ?? 1}</span>
               </div>
               <div>
                 <span className="text-[#77786D] block">Copies</span>
-                <span className="font-bold text-[#424D32]">{selectedOrder.total_copies}</span>
+                <span className="font-bold text-[#424D32]">{selectedOrder.total_copies ?? selectedOrder.totalCopies ?? 1}</span>
               </div>
               <div>
                 <span className="text-[#77786D] block">Estimated Total</span>
-                <span className="font-bold text-[#424D32] text-sm">₹{selectedOrder.total_estimated_price}</span>
+                <span className="font-bold text-[#424D32] text-sm">₹{selectedOrder.total_estimated_price ?? selectedOrder.totalCost ?? selectedOrder.total_cost ?? '0.00'}</span>
               </div>
             </div>
 
             {/* Uploaded Documents List */}
             <h4 className="text-xs font-bold text-[#77786D] uppercase mb-2">Uploaded Documents</h4>
             <div className="space-y-3 mb-6">
-              {(selectedOrder.documents || []).map((doc) => {
+              {(selectedOrder.documents || []).map((doc, dIdx) => {
                 let s = {};
                 try {
-                  s = typeof doc.print_settings === 'string' ? JSON.parse(doc.print_settings) : (doc.print_settings || {});
-                } catch (e) {}
+                  s = typeof doc.print_settings === 'string' ? JSON.parse(doc.print_settings) : (doc.print_settings || doc.printSettings || {});
+                } catch (e) {
+                  s = doc.printSettings || {};
+                }
+
+                const docName = doc.original_name || doc.document_name || doc.originalName || doc.name || `Document ${dIdx + 1}.pdf`;
+                const docPages = doc.page_count ?? doc.pageCount ?? 1;
 
                 return (
                   <div
-                    key={doc.id}
+                    key={doc.id || dIdx}
                     className="p-3 bg-white border border-[#E5E1D6] rounded-xl flex items-center justify-between text-xs"
                   >
                     <div className="flex items-center gap-3">
                       <FileText className="w-5 h-5 text-[#65734A]" />
                       <div>
-                        <div className="font-bold text-[#424D32]">{doc.original_name}</div>
+                        <div className="font-bold text-[#424D32]">{docName}</div>
                         <div className="text-[11px] text-[#77786D] mt-0.5">
-                          {s.colour === 'colour' ? 'Colour' : 'B&W'} • {s.sides === 'double' ? 'Double-sided' : 'Single-sided'} • {s.paperSize || 'A4'} • {s.copies || 1} copies • {doc.page_count} page(s)
+                          {s.colour === 'colour' ? 'Colour' : 'B&W'} • {s.sides === 'double' ? 'Double-sided' : 'Single-sided'} • {s.paperSize || 'A4'} • {s.copies || 1} copies • {docPages} page(s)
                         </div>
                       </div>
                     </div>

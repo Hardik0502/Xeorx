@@ -95,13 +95,22 @@ export default function ServicesDashboard() {
 
   const handlePriceChange = (id, newPrice) => {
     setServices((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, price_per_unit: newPrice } : s))
+      prev.map((s) =>
+        s.id === id ? { ...s, price_per_unit: newPrice, price: newPrice } : s
+      )
     );
   };
 
   const handleToggleService = (id) => {
     setServices((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, is_enabled: !s.is_enabled } : s))
+      prev.map((s) => {
+        if (s.id === id) {
+          const current = s.is_enabled !== undefined ? Boolean(s.is_enabled) : (s.is_active !== undefined ? Boolean(s.is_active) : true);
+          const next = !current;
+          return { ...s, is_enabled: next, is_active: next };
+        }
+        return s;
+      })
     );
   };
 
@@ -271,43 +280,49 @@ export default function ServicesDashboard() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-1">
-          {printServices.map((svc) => (
-            <div
-              key={svc.id}
-              className={`p-4 rounded-xl border transition-all ${
-                svc.is_enabled
-                  ? 'border-[#E5E1D6] bg-[#F8F6F0]/50 hover:border-[#65734A]'
-                  : 'border-dashed border-gray-300 bg-gray-50/50 opacity-60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2 mb-2">
-                <span className="font-bold text-xs text-[#424D32]">{svc.name}</span>
-                <button
-                  type="button"
-                  onClick={() => handleToggleService(svc.id)}
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                    svc.is_enabled ? 'bg-[#E7EBD9] text-[#424D32]' : 'bg-gray-200 text-gray-600'
-                  }`}
-                  title="Toggle active status"
-                >
-                  {svc.is_enabled ? 'Active' : 'Disabled'}
-                </button>
-              </div>
+          {printServices.map((svc) => {
+            const isEnabled = svc.is_enabled !== undefined ? Boolean(svc.is_enabled) : (svc.is_active !== undefined ? Boolean(svc.is_active) : true);
+            const priceVal = svc.price_per_unit ?? svc.price ?? '';
+            const unitLabel = svc.unit_type ?? svc.unit ?? 'page';
 
-              <div className="flex items-center gap-2 mt-3">
-                <span className="text-xs font-bold text-[#77786D]">Rate: ₹</span>
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  value={svc.price_per_unit}
-                  onChange={(e) => handlePriceChange(svc.id, e.target.value)}
-                  className="w-24 p-1.5 bg-white border border-[#E5E1D6] rounded-lg text-sm font-black text-[#424D32] focus:ring-2 focus:ring-[#65734A]"
-                />
-                <span className="text-xs text-[#77786D]">per {svc.unit_type}</span>
+            return (
+              <div
+                key={svc.id}
+                className={`p-4 rounded-xl border transition-all ${
+                  isEnabled
+                    ? 'border-[#E5E1D6] bg-[#F8F6F0]/50 hover:border-[#65734A]'
+                    : 'border-dashed border-gray-300 bg-gray-50/50 opacity-60'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2 mb-2">
+                  <span className="font-bold text-xs text-[#424D32]">{svc.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleService(svc.id)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                      isEnabled ? 'bg-[#E7EBD9] text-[#424D32]' : 'bg-gray-200 text-gray-600'
+                    }`}
+                    title="Toggle active status"
+                  >
+                    {isEnabled ? 'Active' : 'Disabled'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 mt-3">
+                  <span className="text-xs font-bold text-[#77786D]">Rate: ₹</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    value={priceVal}
+                    onChange={(e) => handlePriceChange(svc.id, e.target.value)}
+                    className="w-24 p-1.5 bg-white border border-[#E5E1D6] rounded-lg text-sm font-black text-[#424D32] focus:ring-2 focus:ring-[#65734A]"
+                  />
+                  <span className="text-xs text-[#77786D]">per {unitLabel}</span>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
@@ -331,43 +346,49 @@ export default function ServicesDashboard() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-1">
-          {finishingServices.map((svc) => (
-            <div
-              key={svc.id}
-              className={`p-4 rounded-xl border transition-all ${
-                svc.is_enabled
-                  ? 'border-[#E5E1D6] bg-[#F8F6F0]/50 hover:border-[#65734A]'
-                  : 'border-dashed border-gray-300 bg-gray-50/50 opacity-60'
-              }`}
-            >
-              <div className="flex items-start justify-between gap-2 mb-2">
-                <span className="font-bold text-xs text-[#424D32]">{svc.name}</span>
-                <button
-                  type="button"
-                  onClick={() => handleToggleService(svc.id)}
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                    svc.is_enabled ? 'bg-[#E7EBD9] text-[#424D32]' : 'bg-gray-200 text-gray-600'
-                  }`}
-                  title="Toggle active status"
-                >
-                  {svc.is_enabled ? 'Active' : 'Disabled'}
-                </button>
-              </div>
+          {finishingServices.map((svc) => {
+            const isEnabled = svc.is_enabled !== undefined ? Boolean(svc.is_enabled) : (svc.is_active !== undefined ? Boolean(svc.is_active) : true);
+            const priceVal = svc.price_per_unit ?? svc.price ?? '';
+            const unitLabel = svc.unit_type ?? svc.unit ?? 'item';
 
-              <div className="flex items-center gap-2 mt-3">
-                <span className="text-xs font-bold text-[#77786D]">Rate: ₹</span>
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  value={svc.price_per_unit}
-                  onChange={(e) => handlePriceChange(svc.id, e.target.value)}
-                  className="w-24 p-1.5 bg-white border border-[#E5E1D6] rounded-lg text-sm font-black text-[#424D32] focus:ring-2 focus:ring-[#65734A]"
-                />
-                <span className="text-xs text-[#77786D]">per {svc.unit_type}</span>
+            return (
+              <div
+                key={svc.id}
+                className={`p-4 rounded-xl border transition-all ${
+                  isEnabled
+                    ? 'border-[#E5E1D6] bg-[#F8F6F0]/50 hover:border-[#65734A]'
+                    : 'border-dashed border-gray-300 bg-gray-50/50 opacity-60'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2 mb-2">
+                  <span className="font-bold text-xs text-[#424D32]">{svc.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleService(svc.id)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                      isEnabled ? 'bg-[#E7EBD9] text-[#424D32]' : 'bg-gray-200 text-gray-600'
+                    }`}
+                    title="Toggle active status"
+                  >
+                    {isEnabled ? 'Active' : 'Disabled'}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 mt-3">
+                  <span className="text-xs font-bold text-[#77786D]">Rate: ₹</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={priceVal}
+                    onChange={(e) => handlePriceChange(svc.id, e.target.value)}
+                    className="w-24 p-1.5 bg-white border border-[#E5E1D6] rounded-lg text-sm font-black text-[#424D32] focus:ring-2 focus:ring-[#65734A]"
+                  />
+                  <span className="text-xs text-[#77786D]">per {unitLabel}</span>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

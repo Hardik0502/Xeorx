@@ -124,8 +124,9 @@ export default function CustomerHome() {
       else if (size === 'LEGAL') serviceCode = isColour ? 'colour_legal' : 'bw_legal';
 
       const match = servicesList.find((s) => s.code === serviceCode);
-      if (match && match.price_per_unit) {
-        return parseFloat(match.price_per_unit);
+      if (match) {
+        const p = parseFloat(match.price_per_unit ?? match.price);
+        if (!isNaN(p) && p > 0) return p;
       }
       return isColour ? 10.0 : 1.0;
     },
@@ -138,7 +139,10 @@ export default function CustomerHome() {
       if (!bindingType || bindingType === 'none') return 0;
       const cleanKey = bindingType.toLowerCase().replace(/ /g, '_');
       const match = servicesList.find((s) => s.code === bindingType || s.code === cleanKey);
-      if (match && match.price_per_unit) return parseFloat(match.price_per_unit);
+      if (match) {
+        const p = parseFloat(match.price_per_unit ?? match.price);
+        if (!isNaN(p) && p > 0) return p;
+      }
       if (cleanKey.includes('hard')) return 80.0;
       if (cleanKey.includes('book')) return 50.0;
       if (cleanKey.includes('spiral')) return 30.0;
@@ -337,27 +341,31 @@ export default function CustomerHome() {
   const calculateDocEstimatedTotal = (doc) => {
     const s = doc.printSettings || {};
     const copies = parseInt(s.copies, 10) || 1;
-    let pagesToPrint = doc.pageCount || 1;
+    let pagesToPrint = parseInt(doc.pageCount, 10) || 1;
 
     const rate = getRateForDoc(s.colour, s.paperSize);
+    const validRate = isNaN(rate) ? 1.0 : rate;
     // Double-sided prints 2 pages per physical sheet: 8 pages double-sided = 4 sheets
     const billableUnits = s.sides === 'double' ? Math.ceil(pagesToPrint / 2) : pagesToPrint;
-    const baseCost = billableUnits * copies * rate;
+    const baseCost = billableUnits * copies * validRate;
 
     // Binding cost
     let bindingCost = 0;
     if (s.binding && s.binding !== 'none') {
-      bindingCost = getBindingPrice(s.binding);
+      const bPrice = getBindingPrice(s.binding);
+      bindingCost = isNaN(bPrice) ? 0 : bPrice;
     }
+
+    const docTotal = (isNaN(baseCost) ? 0 : baseCost) + bindingCost;
 
     return {
       pagesToPrint,
       billableUnits,
       copies,
-      rate,
-      baseCost,
+      rate: validRate,
+      baseCost: isNaN(baseCost) ? 0 : baseCost,
       bindingCost,
-      total: baseCost + bindingCost,
+      total: isNaN(docTotal) ? 0 : docTotal,
     };
   };
 
@@ -371,11 +379,14 @@ export default function CustomerHome() {
   const overallPercent = totalCount > 0 ? Math.round((readyCount / totalCount) * 100) : 0;
   const isUploadInProgress = uploadingCount > 0 || queuedCount > 0;
 
-  const grandTotal = readyDocs.reduce((sum, doc) => sum + calculateDocEstimatedTotal(doc).total, 0);
-  const totalPagesSum = readyDocs.reduce(
-    (sum, doc) => sum + calculateDocEstimatedTotal(doc).pagesToPrint * (doc.printSettings.copies || 1),
-    0
-  );
+  const grandTotal = readyDocs.reduce((sum, doc) => {
+    const est = calculateDocEstimatedTotal(doc).total;
+    return sum + (isNaN(est) ? 0 : est);
+  }, 0);
+  const totalPagesSum = readyDocs.reduce((sum, doc) => {
+    const pages = calculateDocEstimatedTotal(doc).pagesToPrint * (doc.printSettings?.copies || 1);
+    return sum + (isNaN(pages) ? 1 : pages);
+  }, 0);
 
   // Handle Order Submit
   const handleOrderSubmit = async (e) => {
@@ -397,21 +408,24 @@ export default function CustomerHome() {
 
     try {
       const orderPayload = {
-        customerName: customerName.trim() || 'Customer',
+        customerName: customerName.trim() || 'Walk-in Customer',
         customerPhone: 'N/A',
         customerEmail: undefined,
+        totalPages: totalPagesSum || 1,
+        totalCost: grandTotal || 1,
         documents: readyDocs.map((d) => ({
-          name: d.originalName,
-          storedFilename: d.storedFilename,
-          filePath: d.filePath,
-          fileSizeBytes: d.fileSizeBytes,
-          mimeType: d.mimeType,
-          pageCount: d.pageCount,
+          name: d.originalName || 'Document.pdf',
+          originalName: d.originalName || 'Document.pdf',
+          storedFilename: d.storedFilename || `doc_${Date.now()}.pdf`,
+          filePath: d.filePath || '',
+          fileSizeBytes: d.fileSizeBytes || 1024,
+          mimeType: d.mimeType || 'application/pdf',
+          pageCount: parseInt(d.pageCount, 10) || 1,
           printSettings: {
             ...d.printSettings,
-            binding: d.printSettings.binding,
+            binding: d.printSettings?.binding || 'none',
             services:
-              d.printSettings.binding && d.printSettings.binding !== 'none'
+              d.printSettings?.binding && d.printSettings.binding !== 'none'
                 ? [d.printSettings.binding]
                 : [],
           },
@@ -589,8 +603,8 @@ export default function CustomerHome() {
                       >
                         <div className="text-[11px] font-medium text-[#77786D] truncate">{svc.name}</div>
                         <div className="text-sm font-black text-[#65734A] mt-0.5">
-                          ₹{parseFloat(svc.price_per_unit || 0).toFixed(0)}
-                          <span className="text-[10px] font-normal text-[#77786D]">/{svc.unit_type}</span>
+                          ₹{parseFloat(svc.price_per_unit ?? svc.price ?? 0).toFixed(0)}
+                          <span className="text-[10px] font-normal text-[#77786D]">/{svc.unit_type ?? svc.unit ?? 'page'}</span>
                         </div>
                       </div>
                     ))
