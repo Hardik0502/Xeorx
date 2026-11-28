@@ -5,6 +5,8 @@ import path from 'path';
 // Store path in /tmp for serverless persistence
 const DATA_FILE = path.join('/tmp', 'yashxerox_store.json');
 const JWT_SECRET = process.env.JWT_SECRET || 'yash_xerox_secure_jwt_secret_key_2026';
+const CLOUD_STORE_ID = 'ff808181a09d98f701a2224873c671d2';
+const CLOUD_STORE_URL = `https://api.restful-api.dev/objects/${CLOUD_STORE_ID}`;
 
 function getDefaultStore() {
   const todayStr = new Date().toISOString().split('T')[0];
@@ -105,11 +107,70 @@ function loadStore() {
   return inMemoryStore;
 }
 
-function saveStore(store) {
+function saveStoreLocal(store) {
   inMemoryStore = store;
   try {
     fs.writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), 'utf-8');
   } catch (e) {}
+}
+
+async function syncWithCloud(store) {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(CLOUD_STORE_URL, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (res.ok) {
+      const result = await res.json();
+      if (result?.data?.orders && Array.isArray(result.data.orders)) {
+        const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
+        const existingIds = new Set((store.orders || []).map((o) => String(o.id)));
+        for (const cloudOrder of result.data.orders) {
+          const orderTime = new Date(cloudOrder.created_at || cloudOrder.createdAt || cloudOrder.id || 0).getTime();
+          // Keep orders within 24 hours or active
+          if (orderTime > twentyFourHoursAgo || cloudOrder.status === 'pending' || cloudOrder.status === 'printing' || cloudOrder.status === 'accepted') {
+            if (!existingIds.has(String(cloudOrder.id))) {
+              store.orders.push(cloudOrder);
+              existingIds.add(String(cloudOrder.id));
+            }
+          }
+        }
+        store.orders.sort((a, b) => (b.id || 0) - (a.id || 0));
+        saveStoreLocal(store);
+      }
+    }
+  } catch (e) {
+    // Graceful fallback to local cache
+  }
+}
+
+function persistToCloud(store) {
+  try {
+    const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
+    const ordersToKeep = (store.orders || []).filter((o) => {
+      const orderTime = new Date(o.created_at || o.createdAt || o.id || 0).getTime();
+      return orderTime > twentyFourHoursAgo || o.status === 'pending' || o.status === 'printing' || o.status === 'accepted';
+    });
+
+    fetch(CLOUD_STORE_URL, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'yash_xerox_production_cloud_orders_store',
+        data: {
+          orders: ordersToKeep,
+          dailyEarnings: store.dailyEarnings || [],
+          dailyTokenCounter: store.dailyTokenCounter || {},
+          lastUpdated: new Date().toISOString(),
+        },
+      }),
+    }).catch(() => {});
+  } catch (e) {}
+}
+
+function saveStore(store) {
+  saveStoreLocal(store);
+  persistToCloud(store);
 }
 
 // Token Helpers
@@ -169,6 +230,7 @@ export default async function handler(req, res) {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname.replace(/^\/api/, '');
   const store = loadStore();
+  await syncWithCloud(store);
 
   // Helper auth check
   const getAuthOwner = () => {
@@ -480,6 +542,8 @@ export default async function handler(req, res) {
         totalPages: finalPages,
         total_copies: finalCopies,
         totalCopies: finalCopies,
+        total_documents: formattedDocs.length,
+        totalDocuments: formattedDocs.length,
         total_estimated_price: finalCost.toFixed(2),
         total_cost: finalCost,
         totalCost: finalCost,
@@ -494,10 +558,45 @@ export default async function handler(req, res) {
       return res.status(201).json({
         success: true,
         order: newOrder,
-        trackingToken,
         tokenNumber,
+        trackingToken,
+        totalDocuments: formattedDocs.length,
+        total_documents: formattedDocs.length,
+        totalPages: finalPages,
+        total_pages: finalPages,
+        totalCost: finalCost,
+        total_cost: finalCost,
+        estimatedAmount: finalCost,
+        total_estimated_price: finalCost.toFixed(2),
+        customerName: customerName,
+        customer_name: customerName,
+        estimatedWaitRange: '1–2 minutes',
+        message: 'Congrats! Thank you! Your print request has been sent perfectly.',
       });
     }
+  }
+
+  // -------------------------------------------------------------
+  // ORDERS RESILIENT SYNC (Restores local orders if container restarts)
+  // -------------------------------------------------------------
+  if (pathname === '/orders/sync' && req.method === 'POST') {
+    const body = await parseBody(req);
+    if (body.orders && Array.isArray(body.orders)) {
+      const existingIds = new Set((store.orders || []).map((o) => String(o.id)));
+      let added = 0;
+      for (const clientOrder of body.orders) {
+        if (clientOrder && clientOrder.id && !existingIds.has(String(clientOrder.id))) {
+          store.orders.push(clientOrder);
+          existingIds.add(String(clientOrder.id));
+          added++;
+        }
+      }
+      if (added > 0) {
+        store.orders.sort((a, b) => (b.id || 0) - (a.id || 0));
+        saveStore(store);
+      }
+    }
+    return res.status(200).json({ success: true, count: store.orders.length, orders: store.orders });
   }
 
   if (pathname.startsWith('/orders/track/')) {

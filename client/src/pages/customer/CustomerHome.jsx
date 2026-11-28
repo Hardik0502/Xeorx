@@ -60,7 +60,19 @@ export default function CustomerHome() {
 
   // Submission & Token Receipt Pass State
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submittedOrder, setSubmittedOrder] = useState(null);
+  const [submittedOrder, setSubmittedOrder] = useState(() => {
+    try {
+      const saved = localStorage.getItem('yx_customer_last_order');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const orderTime = new Date(parsed.created_at || parsed.createdAt || parsed.id || 0).getTime();
+        if (Date.now() - orderTime < 24 * 60 * 60 * 1000) {
+          return parsed;
+        }
+      }
+    } catch (e) {}
+    return null;
+  });
 
   // Load shop settings and services on mount
   useEffect(() => {
@@ -435,7 +447,28 @@ export default function CustomerHome() {
       const res = await orderApi.createOrder(orderPayload);
 
       if (res.data?.success) {
-        setSubmittedOrder(res.data);
+        const createdOrder = res.data.order || res.data;
+        const totalDocsCount = (createdOrder.documents && createdOrder.documents.length) || res.data.totalDocuments || readyDocs.length;
+        const totalPgs = createdOrder.total_pages || createdOrder.totalPages || res.data.totalPages || totalPagesSum;
+        const totalAmt = createdOrder.total_estimated_price || createdOrder.total_cost || createdOrder.totalCost || res.data.estimatedAmount || grandTotal;
+        const custName = createdOrder.customer_name || createdOrder.customerName || res.data.customerName || customerName.trim() || 'Customer';
+        const tokNum = res.data.tokenNumber || createdOrder.token_number || createdOrder.tokenNumber || 'YX-1';
+
+        const finalOrderDetails = {
+          ...res.data,
+          ...createdOrder,
+          tokenNumber: tokNum,
+          totalDocuments: totalDocsCount,
+          totalPages: totalPgs,
+          estimatedAmount: totalAmt,
+          customerName: custName,
+        };
+
+        setSubmittedOrder(finalOrderDetails);
+        try {
+          localStorage.setItem('yx_customer_last_order', JSON.stringify(finalOrderDetails));
+        } catch (e) {}
+
         confetti({
           particleCount: 100,
           spread: 70,
@@ -458,6 +491,17 @@ export default function CustomerHome() {
   // POST-SUBMISSION TOKEN PASS VIEW (CLEAN, NO LIVE STEPS)
   // -------------------------------------------------------------
   if (submittedOrder) {
+    const displayDocsCount = submittedOrder.totalDocuments || (submittedOrder.documents && submittedOrder.documents.length) || readyDocs.length || 1;
+    const displayPages = submittedOrder.totalPages || totalPagesSum || 1;
+    const displayTotal = Number(
+      submittedOrder.estimatedAmount ??
+      submittedOrder.totalCost ??
+      submittedOrder.total_cost ??
+      submittedOrder.total_estimated_price ??
+      grandTotal ??
+      0
+    );
+
     return (
       <div className="min-h-screen bg-[#F8F6F0] py-8 px-4 flex flex-col items-center justify-center">
         <motion.div
@@ -477,7 +521,7 @@ export default function CustomerHome() {
               Print Request Placed!
             </h1>
             <p className="text-xs text-[#F8F6F0]/80 mt-1">
-              Congrats! Thank you, {submittedOrder.customerName || 'Customer'}!
+              Congrats! Thank you, {submittedOrder.customerName || customerName.trim() || 'Customer'}!
             </p>
           </div>
 
@@ -488,7 +532,7 @@ export default function CustomerHome() {
                 Your Token Number
               </span>
               <div className="text-6xl sm:text-7xl font-black text-[#65734A] tracking-tight font-mono py-1">
-                {submittedOrder.tokenNumber}
+                {submittedOrder.tokenNumber || 'YX-1'}
               </div>
 
               {/* Waiting Time (Max 10 mins) */}
@@ -506,16 +550,16 @@ export default function CustomerHome() {
             <div className="bg-white rounded-2xl border border-[#E5E1D6] p-4 text-xs space-y-2 text-left">
               <div className="flex justify-between text-[#77786D]">
                 <span>Files Submitted</span>
-                <span className="font-bold text-[#292B25]">{submittedOrder.totalDocuments} file(s)</span>
+                <span className="font-bold text-[#292B25]">{displayDocsCount} file(s)</span>
               </div>
               <div className="flex justify-between text-[#77786D]">
                 <span>Total Billable Pages</span>
-                <span className="font-bold text-[#292B25]">{submittedOrder.totalPages} pages</span>
+                <span className="font-bold text-[#292B25]">{displayPages} pages</span>
               </div>
               <div className="flex justify-between text-[#77786D] pt-2 border-t border-[#E5E1D6]">
                 <span className="font-bold text-[#292B25]">Estimated Total</span>
                 <span className="text-base font-black text-[#65734A]">
-                  ₹{Number(submittedOrder.estimatedAmount).toFixed(2)}
+                  ₹{isNaN(displayTotal) ? '0.00' : displayTotal.toFixed(2)}
                 </span>
               </div>
             </div>
@@ -527,6 +571,9 @@ export default function CustomerHome() {
                 onClick={() => {
                   setSubmittedOrder(null);
                   setDocuments([]);
+                  try {
+                    localStorage.removeItem('yx_customer_last_order');
+                  } catch (e) {}
                 }}
                 className="w-full min-h-[48px] bg-[#65734A] hover:bg-[#292B25] text-[#F8F6F0] font-bold rounded-2xl text-xs flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer"
               >

@@ -68,6 +68,7 @@ export const authApi = {
 export const orderApi = {
   getOrders: (params = {}) => api.get('/orders', { params }),
   createOrder: (orderData) => api.post('/orders', orderData),
+  syncOrders: (data) => api.post('/orders/sync', data),
   trackOrder: (trackingToken) => api.get(`/orders/track/${trackingToken}`),
   acceptOrder: (id, payload) => api.post(`/orders/${id}/accept`, typeof payload === 'object' ? payload : { printerId: payload }),
   rejectOrder: (id, rejectionReason) => api.post(`/orders/${id}/reject`, { rejectionReason }),

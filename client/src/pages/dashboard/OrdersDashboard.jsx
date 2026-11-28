@@ -32,7 +32,16 @@ import { orderApi, printerApi } from '../../services/api';
 import { getSocket } from '../../services/socket';
 
 export default function OrdersDashboard() {
-  const [orders, setOrders] = useState([]);
+  const [orders, setOrders] = useState(() => {
+    try {
+      const cached = localStorage.getItem('yx_persisted_orders_v1');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  });
   const [summary, setSummary] = useState({});
   const [printers, setPrinters] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -76,6 +85,31 @@ export default function OrdersDashboard() {
   // Real-time Incoming Order Alert Popup
   const [incomingOrderPopup, setIncomingOrderPopup] = useState(null);
   const knownOrderIdsRef = useRef(new Set());
+  const isInitialLoadRef = useRef(true);
+
+  // Audio tone generator for real-time alert chime
+  const playAlertTone = () => {
+    try {
+      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(587.33, audioCtx.currentTime); // D5
+      osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.12); // A5
+
+      gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.45);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+
+      osc.start();
+      osc.stop(audioCtx.currentTime + 0.45);
+    } catch (e) {
+      console.warn('Audio tone could not play:', e);
+    }
+  };
 
   // Real-time "Token Printed!" Popup Modal
   const [printedPopup, setPrintedPopup] = useState(null);
@@ -90,6 +124,7 @@ export default function OrdersDashboard() {
       fetchOrders();
       if (payload?.order) {
         setIncomingOrderPopup(payload.order);
+        playAlertTone();
       }
     };
 
@@ -122,10 +157,10 @@ export default function OrdersDashboard() {
     socket.on('order:print_progress', handlePrintProgress);
     socket.on('order:printed_popup', handlePrintedPopup);
 
-    // Resilient periodic sync fallback
+    // Fast 2.5s periodic sync fallback for zero-delay order detection
     const intervalId = setInterval(() => {
       fetchOrders();
-    }, 6000);
+    }, 2500);
 
     return () => {
       clearInterval(intervalId);
@@ -146,7 +181,7 @@ export default function OrdersDashboard() {
         limit: 30,
         date: dateScope === 'all' ? 'all' : undefined,
       });
-      if (res.data.success) {
+      if (res.data?.success) {
         const fetchedOrders = (res.data.orders || []).map((o) => ({
           ...o,
           token_number: o.token_number || o.tokenNumber,
@@ -157,18 +192,56 @@ export default function OrdersDashboard() {
           created_at: o.created_at || o.createdAt || new Date().toISOString(),
         }));
 
-        // Detect new incoming pending orders for real-time popup
-        if (knownOrderIdsRef.current.size > 0) {
+        // Detect new incoming pending orders for real-time popup (fires after initial load)
+        if (!isInitialLoadRef.current) {
           const freshPending = fetchedOrders.find(
-            (o) => o.status === 'pending' && !knownOrderIdsRef.current.has(o.id)
+            (o) =>
+              (o.status === 'pending' || !o.status) &&
+              !knownOrderIdsRef.current.has(o.id) &&
+              !knownOrderIdsRef.current.has(String(o.id))
           );
           if (freshPending) {
             setIncomingOrderPopup(freshPending);
+            playAlertTone();
+          }
+        } else {
+          isInitialLoadRef.current = false;
+        }
+
+        fetchedOrders.forEach((o) => {
+          knownOrderIdsRef.current.add(o.id);
+          knownOrderIdsRef.current.add(String(o.id));
+        });
+
+        if (fetchedOrders.length > 0) {
+          setOrders(fetchedOrders);
+          try {
+            localStorage.setItem('yx_persisted_orders_v1', JSON.stringify(fetchedOrders));
+          } catch (e) {}
+        } else {
+          // If server returned 0 orders, check if we have cached orders from last 24h
+          try {
+            const cached = localStorage.getItem('yx_persisted_orders_v1');
+            if (cached) {
+              const parsed = JSON.parse(cached);
+              const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
+              const validRecent = parsed.filter(
+                (o) => new Date(o.created_at || o.createdAt || o.id).getTime() > twentyFourHoursAgo
+              );
+              if (validRecent.length > 0) {
+                setOrders(validRecent);
+                orderApi.syncOrders?.({ orders: validRecent }).catch(() => {});
+              } else {
+                setOrders([]);
+              }
+            } else {
+              setOrders([]);
+            }
+          } catch (e) {
+            setOrders([]);
           }
         }
-        fetchedOrders.forEach((o) => knownOrderIdsRef.current.add(o.id));
 
-        setOrders(fetchedOrders);
         setSummary(res.data.summary || {});
         setTotalPages(res.data.pagination?.totalPages || 1);
       }
@@ -981,13 +1054,13 @@ export default function OrdersDashboard() {
               ⚡ Live Incoming Print Order
             </span>
             <div className="text-4xl sm:text-5xl font-black text-[#424D32] tracking-tight mb-2 font-mono">
-              {incomingOrderPopup.token_number}
+              {incomingOrderPopup.token_number || incomingOrderPopup.tokenNumber || 'YX-1'}
             </div>
             <p className="text-sm font-semibold text-[#424D32] mb-1">
-              Customer: {incomingOrderPopup.customer_name}
+              Customer: {incomingOrderPopup.customer_name || incomingOrderPopup.customerName || 'Walk-in Customer'}
             </p>
             <p className="text-xs text-[#77786D] mb-5">
-              {incomingOrderPopup.total_documents} document(s) • {incomingOrderPopup.total_pages} page(s) • <span className="font-bold text-[#424D32]">₹{incomingOrderPopup.total_estimated_price}</span>
+              {(incomingOrderPopup.documents && incomingOrderPopup.documents.length) || incomingOrderPopup.total_documents || incomingOrderPopup.totalDocuments || 1} document(s) • {incomingOrderPopup.total_pages || incomingOrderPopup.totalPages || 1} page(s) • <span className="font-bold text-[#424D32]">₹{incomingOrderPopup.total_estimated_price || incomingOrderPopup.totalCost || incomingOrderPopup.total_cost || '0.00'}</span>
             </p>
 
             <div className="grid grid-cols-2 gap-3">
