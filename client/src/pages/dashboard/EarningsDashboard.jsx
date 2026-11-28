@@ -15,7 +15,7 @@ import { earningsApi } from '../../services/api';
 export default function EarningsDashboard() {
   const [dailyEarnings, setDailyEarnings] = useState([]);
   const [summary, setSummary] = useState({});
-  const [timeFilter, setTimeFilter] = useState('this_month');
+  const [timeFilter, setTimeFilter] = useState('today');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [loading, setLoading] = useState(true);

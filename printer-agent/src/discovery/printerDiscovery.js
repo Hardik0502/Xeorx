@@ -46,16 +46,32 @@ async function discoverInstalledPrinters() {
     try {
       const cimCmd = `Get-CimInstance Win32_Printer | Select-Object Name, Default, PrinterStatus, PortName | ConvertTo-Json -Compress`;
       const cimPrinters = await runPowerShell(cimCmd);
-      return cimPrinters.map((p) => ({
-        name: p.Name,
-        type: 'Local',
-        portName: p.PortName,
-        status: 'idle',
-        isDefault: Boolean(p.Default),
-      }));
+      if (cimPrinters && cimPrinters.length > 0) {
+        return cimPrinters.map((p) => ({
+          name: p.Name,
+          type: 'Local',
+          portName: p.PortName,
+          status: 'idle',
+          isDefault: Boolean(p.Default),
+        }));
+      }
+      throw new Error('Empty CIM printers');
     } catch (cimErr) {
-      console.error('[Discovery] Both printer queries failed:', cimErr);
-      return [];
+      console.warn('[Discovery] CIM failed, trying native .NET GDI PrinterSettings fallback:', cimErr.message);
+      try {
+        const netCmd = `Add-Type -AssemblyName System.Drawing; $def = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName; $arr = @([System.Drawing.Printing.PrinterSettings]::InstalledPrinters | ForEach-Object { [PSCustomObject]@{ Name = [string]$_; Default = ([string]$_ -eq $def) } }); $arr | ConvertTo-Json -Compress`;
+        const netPrinters = await runPowerShell(netCmd);
+        return netPrinters.map((p) => ({
+          name: p.Name,
+          type: 'Local',
+          portName: 'USB/Local',
+          status: 'idle',
+          isDefault: Boolean(p.Default),
+        }));
+      } catch (netErr) {
+        console.error('[Discovery] All printer discovery methods failed:', netErr.message);
+        return [];
+      }
     }
   }
 }

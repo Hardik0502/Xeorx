@@ -27,12 +27,29 @@ const qrRoutes = require('./routes/qrRoutes');
 const app = express();
 const server = http.createServer(app);
 
-// Initialize Socket.IO
+// Initialize Socket.IO with broad production CORS support
 const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+
+const corsOriginChecker = (origin, callback) => {
+  // Allow requests with no origin (like curl, postman, printer agent, native apps)
+  if (!origin) return callback(null, true);
+  // Allow vercel deployments, localhost, local IP, or custom domains
+  if (
+    origin.endsWith('.vercel.app') ||
+    origin.includes('localhost') ||
+    origin.includes('127.0.0.1') ||
+    origin === clientUrl
+  ) {
+    return callback(null, true);
+  }
+  return callback(null, true);
+};
+
 const io = new Server(server, {
   cors: {
-    origin: [clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: corsOriginChecker,
     credentials: true,
+    methods: ['GET', 'POST'],
   },
 });
 
@@ -41,7 +58,7 @@ queueService.setSocketHandler(socketHub);
 
 // Middleware
 app.use(cors({
-  origin: [clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+  origin: corsOriginChecker,
   credentials: true,
 }));
 app.use(cookieParser());

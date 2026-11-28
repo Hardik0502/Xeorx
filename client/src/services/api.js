@@ -1,20 +1,50 @@
 import axios from 'axios';
 
-// Compute base API URL: support production Vercel deployment with VITE_API_URL or default to /api
-const envApiUrl = import.meta.env.VITE_API_URL;
-const rawBase = envApiUrl ? envApiUrl.trim().replace(/\/+$/, '') : '';
-const apiBase = rawBase ? (rawBase.endsWith('/api') ? rawBase : `${rawBase}/api`) : '/api';
+// Compute dynamic base API URL: supports custom URL, Vercel VITE_API_URL, or local fallback /api
+export function getApiBaseUrl() {
+  if (typeof window !== 'undefined') {
+    const custom = localStorage.getItem('yx_api_url');
+    if (custom && custom.trim()) {
+      const raw = custom.trim().replace(/\/+$/, '');
+      return raw.endsWith('/api') ? raw : `${raw}/api`;
+    }
+  }
+  const envApiUrl = import.meta.env.VITE_API_URL;
+  if (envApiUrl && envApiUrl.trim()) {
+    const raw = envApiUrl.trim().replace(/\/+$/, '');
+    return raw.endsWith('/api') ? raw : `${raw}/api`;
+  }
+  return '/api';
+}
+
+export function setCustomApiUrl(url) {
+  if (typeof window !== 'undefined') {
+    if (url && url.trim()) {
+      localStorage.setItem('yx_api_url', url.trim());
+    } else {
+      localStorage.removeItem('yx_api_url');
+    }
+  }
+}
+
+export function getCustomApiUrl() {
+  if (typeof window !== 'undefined') {
+    return localStorage.getItem('yx_api_url') || import.meta.env.VITE_API_URL || '';
+  }
+  return import.meta.env.VITE_API_URL || '';
+}
 
 const api = axios.create({
-  baseURL: apiBase,
+  baseURL: getApiBaseUrl(),
   withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Attach JWT token and handle FormData boundary automatically
+// Dynamically ensure the latest baseURL is used on every request
 api.interceptors.request.use((config) => {
+  config.baseURL = getApiBaseUrl();
   const token = localStorage.getItem('yx_token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -48,7 +78,7 @@ export const orderApi = {
   deleteOperationalHistory: (data) => api.post('/orders/delete-operational-history', data),
   exportOrdersCsvUrl: (params = {}) => {
     const query = new URLSearchParams(params).toString();
-    return `${apiBase}/orders/export-csv?${query}`;
+    return `${getApiBaseUrl()}/orders/export-csv?${query}`;
   },
 };
 
@@ -147,7 +177,7 @@ export const earningsApi = {
   getEarnings: (params) => api.get('/earnings', { params }),
   exportCsvUrl: (params = {}) => {
     const query = new URLSearchParams(params).toString();
-    return `${apiBase}/earnings/export-csv?${query}`;
+    return `${getApiBaseUrl()}/earnings/export-csv?${query}`;
   },
 };
 

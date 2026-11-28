@@ -366,7 +366,7 @@ async function getSystemPrinters(req, res) {
   try {
     const { type } = req.query; // 'usb', 'wifi', 'network', 'auto'
     const { exec } = require('child_process');
-    const psCmd = `powershell -NoProfile -ExecutionPolicy Bypass -Command "@(Get-CimInstance Win32_Printer | Select-Object Name, DriverName, PortName, Default, PrinterStatus) | ConvertTo-Json -Compress"`;
+    const psCmd = `powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'SilentlyContinue'; $list = @(); try { $list = @(Get-CimInstance Win32_Printer -ErrorAction Stop | Select-Object Name, DriverName, PortName, Default, PrinterStatus) } catch {}; if (-not $list -or $list.Count -eq 0) { try { Add-Type -AssemblyName System.Drawing; $def = (New-Object System.Drawing.Printing.PrinterSettings).PrinterName; $list = @([System.Drawing.Printing.PrinterSettings]::InstalledPrinters | ForEach-Object { [PSCustomObject]@{ Name = [string]$_; DriverName = [string]$_; PortName = 'USB'; Default = ([string]$_ -eq $def); PrinterStatus = 3 } }) } catch {} }; $list | ConvertTo-Json -Compress"`;
 
     exec(psCmd, { maxBuffer: 5 * 1024 * 1024, timeout: 8000 }, (error, stdout) => {
       let printersList = [];

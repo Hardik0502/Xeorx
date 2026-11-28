@@ -121,7 +121,13 @@ export default function OrdersDashboard() {
     socket.on('order:print_progress', handlePrintProgress);
     socket.on('order:printed_popup', handlePrintedPopup);
 
+    // Resilient periodic sync fallback
+    const intervalId = setInterval(() => {
+      fetchOrders();
+    }, 6000);
+
     return () => {
+      clearInterval(intervalId);
       socket.off('order:new', handleNewOrder);
       socket.off('order:status_updated', handleStatusUpdate);
       socket.off('order:print_progress', handlePrintProgress);

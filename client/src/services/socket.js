@@ -2,9 +2,23 @@ import { io } from 'socket.io-client';
 
 let socket = null;
 
+export function getSocketUrl() {
+  if (typeof window !== 'undefined') {
+    const custom = localStorage.getItem('yx_api_url');
+    if (custom && custom.trim()) {
+      return custom.trim().replace(/\/api\/?$/, '');
+    }
+  }
+  const socketEnv = import.meta.env.VITE_SOCKET_URL;
+  if (socketEnv && socketEnv.trim()) return socketEnv.trim();
+  const apiEnv = import.meta.env.VITE_API_URL;
+  if (apiEnv && apiEnv.trim()) return apiEnv.trim().replace(/\/api\/?$/, '');
+  return '/';
+}
+
 export function getSocket() {
   if (!socket) {
-    const socketEndpoint = import.meta.env.VITE_SOCKET_URL || import.meta.env.VITE_API_URL || '/';
+    const socketEndpoint = getSocketUrl();
     socket = io(socketEndpoint, {
       transports: ['websocket', 'polling'],
       autoConnect: true,
