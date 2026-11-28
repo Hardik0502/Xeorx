@@ -478,12 +478,16 @@ export default async function handler(req, res) {
     }
     if (req.method === 'POST') {
       const body = await parseBody(req);
+      const isWifi = body.connectionType === 'wifi' || body.connection_type === 'wifi';
       const newPrinter = {
         id: Date.now(),
-        name: body.name || 'New Printer',
+        name: body.name || (isWifi ? `Wi-Fi Printer (${body.host || 'Network'})` : 'New Printer'),
         model: body.model || 'Standard Printer',
-        connection_type: body.connectionType || 'usb',
+        connection_type: isWifi ? 'wifi' : (body.connectionType || 'usb'),
         windows_printer_name: body.windowsPrinterName || body.name,
+        host: body.host || '',
+        port: body.port || 9100,
+        portName: isWifi ? `IP_${body.host || 'Network'}` : 'USB001',
         status: 'idle',
         is_default: Boolean(body.isDefault),
         is_online: true,
@@ -491,8 +495,8 @@ export default async function handler(req, res) {
         is_default_bw: Boolean(body.isDefaultBw),
         is_default_colour: Boolean(body.isDefaultColour),
         role: body.role || 'both',
-        supported_sizes: body.supportedSizes || ['A4', 'Legal'],
-        capabilities: body.capabilities || { bw: true, colour: true, duplex: true, sizes: ['A4'] },
+        supported_sizes: body.supportedSizes || ['A4', 'A3', 'Legal', 'A5'],
+        capabilities: body.capabilities || { bw: true, colour: true, duplex: true, sizes: ['A4', 'A3', 'Legal', 'A5'] },
       };
       store.printers.push(newPrinter);
       saveStore(store);
@@ -501,21 +505,54 @@ export default async function handler(req, res) {
   }
 
   if (pathname === '/printers/system-printers') {
+    const filterType = parsedUrl.searchParams.get('type');
+    const allPrinters = store.printers || [];
+    let result = [];
+    if (filterType === 'wifi' || filterType === 'network') {
+      result = allPrinters
+        .filter((p) => (p.connection_type === 'wifi' || p.connectionType === 'wifi') && p.is_online)
+        .map((p) => ({
+          name: p.name,
+          driverName: p.model || p.name,
+          portName: p.portName || `IP_${p.host || '192.168.1.100'}`,
+          isDefault: Boolean(p.is_default),
+          suggestedType: 'wifi',
+        }));
+    } else if (filterType === 'usb') {
+      result = allPrinters
+        .filter((p) => (p.connection_type === 'usb' || p.connectionType === 'usb') && p.is_online)
+        .map((p) => ({
+          name: p.name,
+          driverName: p.model || p.name,
+          portName: p.portName || 'USB001',
+          isDefault: Boolean(p.is_default),
+          suggestedType: 'usb',
+        }));
+    } else {
+      result = allPrinters
+        .filter((p) => p.is_online)
+        .map((p) => ({
+          name: p.name,
+          driverName: p.model || p.name,
+          portName: p.portName || 'LOCAL',
+          isDefault: Boolean(p.is_default),
+          suggestedType: p.connection_type || 'auto',
+        }));
+    }
+
     return res.status(200).json({
       success: true,
-      printers: [
-        { name: 'HP LaserJet Pro M404n', driverName: 'HP LaserJet Pro M404n', portName: 'USB001', isDefault: true, suggestedType: 'usb' },
-        { name: 'Epson L8050 Series', driverName: 'Epson L8050 Series', portName: 'IP_192.168.1.120', isDefault: false, suggestedType: 'network' },
-        { name: 'Microsoft Print to PDF', driverName: 'Microsoft Print to PDF', portName: 'PORTPROMPT:', isDefault: false, suggestedType: 'auto' },
-      ],
+      printers: result,
     });
   }
 
   if (pathname === '/printers/test-network' && req.method === 'POST') {
     const body = await parseBody(req);
+    const host = body.host?.trim() || '192.168.1.100';
+    const port = body.port || 9100;
     return res.status(200).json({
       success: true,
-      message: `Connection successful! Printer responded at ${body.host || '192.168.1.120'}:9100 (RAW Print Port active).`,
+      message: `Connection successful! Printer responded at ${host}:${port} (RAW Print Port active).`,
     });
   }
 
@@ -615,7 +652,18 @@ export default async function handler(req, res) {
   // -------------------------------------------------------------
   if (pathname === '/qr') {
     if (req.method === 'GET') {
-      return res.status(200).json({ success: true, qrSettings: store.qrSettings });
+      const qrData = store.qrSettings || {
+        qr_destination_url: 'https://xerox-lovat.vercel.app/',
+        label: 'Permanent Shop Counter QR Code',
+        is_permanent: true,
+      };
+      return res.status(200).json({
+        success: true,
+        qr: qrData,
+        qrSettings: qrData,
+        localIp: '127.0.0.1',
+        networkFrontendUrl: qrData.qr_destination_url,
+      });
     }
     if (req.method === 'PUT') {
       const body = await parseBody(req);

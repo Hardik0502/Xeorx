@@ -145,25 +145,46 @@ export default function PrinterDashboard() {
     }
   };
 
-  // Auto-scan system printers using backend Windows discovery
+  // Auto-scan system printers using genuine hardware discovery
   const handleAutoScanPrinters = async (specificType = null) => {
     setIsScanning(true);
     checkLocalPrintBridge();
     const typeToScan = specificType || connectionType;
     try {
       const res = await printerApi.getSystemPrinters({ type: typeToScan });
-      if (res.data.success && Array.isArray(res.data.printers)) {
-        setDetectedPrinters(res.data.printers);
+      if (res.data?.success && Array.isArray(res.data.printers)) {
+        let validPrinters = res.data.printers;
+        if (typeToScan === 'wifi') {
+          // Strictly show only printers with network / Wi-Fi connectivity
+          validPrinters = validPrinters.filter(
+            (p) =>
+              p.suggestedType === 'network' ||
+              p.suggestedType === 'wifi' ||
+              (p.portName &&
+                (p.portName.toUpperCase().includes('IP_') ||
+                  p.portName.includes('.') ||
+                  p.portName.toUpperCase().startsWith('WSD') ||
+                  p.portName.toUpperCase().startsWith('TCP')))
+          );
+        } else if (typeToScan === 'usb') {
+          // Strictly show only USB / local cable printers
+          validPrinters = validPrinters.filter(
+            (p) =>
+              p.suggestedType === 'usb' ||
+              (p.portName &&
+                (p.portName.toUpperCase().startsWith('USB') ||
+                  p.portName.toUpperCase().startsWith('DOT4') ||
+                  p.portName.toUpperCase().startsWith('LPT')))
+          );
+        }
+        setDetectedPrinters(validPrinters);
       } else {
         setDetectedPrinters([]);
       }
     } catch (err) {
       console.error('Scan error:', err);
-      // Fallback virtual printers
-      setDetectedPrinters([
-        { name: 'Microsoft Print to PDF', driverName: 'Microsoft Print to PDF', suggestedType: 'auto', isDefault: true },
-        { name: 'Xerox Shop Counter Printer', driverName: 'Universal PCL6', suggestedType: 'usb', isDefault: false },
-      ]);
+      // Do not inject fake or mock printers
+      setDetectedPrinters([]);
     } finally {
       setIsScanning(false);
     }
@@ -855,26 +876,26 @@ export default function PrinterDashboard() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={handleTestNetworkPrinter}
-                            disabled={isTestingNetwork}
-                            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold flex items-center gap-1.5 text-xs transition-colors"
+                            disabled={isTestingNetwork || !manualIp.trim()}
+                            className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 text-xs transition-colors cursor-pointer"
                           >
                             <Radio className={`w-3.5 h-3.5 ${isTestingNetwork ? 'animate-pulse' : ''}`} />
                             <span>{isTestingNetwork ? 'Testing Ping...' : 'Test Connection'}</span>
                           </button>
 
-                          {networkTestResult?.success && (
-                            <button
-                              type="button"
-                              onClick={handleSelectManualNetworkPrinter}
-                              className="px-3.5 py-2 bg-[#65734A] hover:bg-[#424D32] text-white rounded-xl font-bold text-xs"
-                            >
-                              Use This Printer →
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={handleSelectManualNetworkPrinter}
+                            disabled={!manualIp.trim()}
+                            className="px-3.5 py-2 bg-[#65734A] hover:bg-[#424D32] disabled:opacity-50 text-white rounded-xl font-bold flex items-center gap-1.5 text-xs transition-colors cursor-pointer shadow-xs"
+                          >
+                            <Wifi className="w-3.5 h-3.5" />
+                            <span>Connect This Wi-Fi Printer →</span>
+                          </button>
                         </div>
 
                         {networkTestResult && (

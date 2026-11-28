@@ -17,7 +17,7 @@ import { getSocket } from '../../services/socket';
 
 export default function QRCodeDashboard() {
   const [qrSettings, setQrSettings] = useState({
-    qr_destination_url: 'http://localhost:5173/',
+    qr_destination_url: typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173/',
     label: 'Permanent Counter QR Code',
   });
   const [networkFrontendUrl, setNetworkFrontendUrl] = useState('');
@@ -55,9 +55,15 @@ export default function QRCodeDashboard() {
         qrApi.getQRSettings(),
         serviceApi.getSettings(),
       ]);
-      if (qrRes.status === 'fulfilled' && qrRes.value.data.success) {
-        setQrSettings(qrRes.value.data.qr);
-        setNewUrl(qrRes.value.data.qr.qr_destination_url);
+      if (qrRes.status === 'fulfilled' && qrRes.value?.data?.success) {
+        const qrData = qrRes.value.data.qr || qrRes.value.data.qrSettings || {};
+        const destUrl = qrData.qr_destination_url || window.location.origin;
+        setQrSettings({
+          ...qrData,
+          qr_destination_url: destUrl,
+          label: qrData.label || 'Permanent Counter QR Code',
+        });
+        setNewUrl(destUrl);
         if (qrRes.value.data.networkFrontendUrl) {
           setNetworkFrontendUrl(qrRes.value.data.networkFrontendUrl);
         }

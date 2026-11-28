@@ -395,22 +395,12 @@ async function getSystemPrinters(req, res) {
         }
       }
 
-      // If powershell returned nothing (e.g. mock or clean Windows install), return default virtual printers
-      if (printersList.length === 0) {
-        printersList = [
-          { name: 'Microsoft Print to PDF', driverName: 'Microsoft Print to PDF', portName: 'PORTPROMPT:', isDefault: true, suggestedType: 'auto' },
-          { name: 'Xerox Shop Default Printer', driverName: 'Universal PCL6', portName: 'USB001', isDefault: false, suggestedType: 'usb' },
-        ];
-      }
-
-      // Filter by type if specifically requested
+      // Strictly filter by type without falling back to fake/unrelated printers
       let filtered = printersList;
       if (type === 'usb') {
-        const usbPrinters = printersList.filter(p => p.suggestedType === 'usb');
-        filtered = usbPrinters.length > 0 ? usbPrinters : printersList;
+        filtered = printersList.filter(p => p.suggestedType === 'usb');
       } else if (type === 'wifi' || type === 'network') {
-        const netPrinters = printersList.filter(p => p.suggestedType === 'network');
-        filtered = netPrinters.length > 0 ? netPrinters : printersList;
+        filtered = printersList.filter(p => p.suggestedType === 'network');
       }
 
       return res.json({
