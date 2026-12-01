@@ -1,13 +1,13 @@
 const crypto = require('crypto');
 const db = require('../database/db');
+const { getShopDateString } = require('./dateUtils');
 
 /**
  * Atomically generates a daily token (e.g. YX-1, YX-2...) for the given business date.
  * Guarantees no duplicates even under concurrent requests using database transaction.
  */
 async function generateDailyToken(businessDate) {
-  // If no date supplied, use local date in YYYY-MM-DD
-  const dateStr = businessDate || new Date().toISOString().slice(0, 10);
+  const dateStr = businessDate || getShopDateString();
 
   return await db.transaction(async (client) => {
     // Upsert or lock row for this business date

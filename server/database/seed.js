@@ -5,6 +5,7 @@ const dotenv = require('dotenv');
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 const db = require('./db');
 const migrate = require('./migrate');
+const { getShopDateString } = require('../utils/dateUtils');
 
 async function seed() {
   console.log('🌱 Seeding Yash Xerox Database...');
@@ -81,36 +82,11 @@ async function seed() {
   }
   console.log('✅ Seeded Default Printing & Finishing Services');
 
-  // 5. Seed Printers (including native Windows printer detected on host)
-  const existingPrinters = await db.query('SELECT id FROM printers LIMIT 1');
-  if (existingPrinters.rows.length === 0) {
-    // Primary default printer using Windows Print To PDF
-    await db.query(`
-      INSERT INTO printers (
-        name, model, connection_type, windows_printer_name, status, is_default, is_online, ppm_speed, capabilities
-      ) VALUES
-      (
-        'Main Desk - HP LaserJet M404n', 'HP LaserJet Pro M404n', 'usb', 'Microsoft Print to PDF', 'idle', TRUE, TRUE, 38,
-        '{"bw":true,"colour":false,"duplex":true,"sizes":["A4","A5","Legal","Letter"]}'
-      ),
-      (
-        'Colour Station - Canon imageRUNNER', 'Canon iR-ADV C3530i', 'lan', 'Canon Colour Driver', 'idle', FALSE, TRUE, 30,
-        '{"bw":true,"colour":true,"duplex":true,"sizes":["A4","A3","A5","Legal"]}'
-      ),
-      (
-        'Counter 2 - Epson EcoTank L3250', 'Epson EcoTank L3250', 'wifi', 'Epson L3250 Series', 'idle', FALSE, TRUE, 15,
-        '{"bw":true,"colour":true,"duplex":false,"sizes":["A4","A5","Letter"]}'
-      ),
-      (
-        'Heavy Duty - Brother HL-L6200DW', 'Brother HL-L6200DW', 'lan', 'Brother HL Series', 'disconnected', FALSE, FALSE, 48,
-        '{"bw":true,"colour":false,"duplex":true,"sizes":["A4","Legal"]}'
-      )
-    `);
-    console.log('✅ Seeded Initial Multi-Printer Fleet');
-  }
+  // 5. Note: Do NOT seed fake physical printers or hardcoded static agent tokens.
+  // Physical printers must come from real discovery via paired Windows Printer Agent.
 
-  // 6. Ensure initial daily earnings record exists for today
-  const today = new Date().toISOString().slice(0, 10);
+  // 6. Ensure initial daily earnings record exists for today (in shop timezone)
+  const today = getShopDateString();
   const existingToday = await db.query('SELECT id FROM daily_earnings WHERE business_date = $1', [today]);
   if (existingToday.rows.length === 0) {
     await db.query(`
@@ -120,16 +96,6 @@ async function seed() {
       ) VALUES ($1, 0, 0, 0, 0, 0.00, 0.00, 0.00, 0.00, 0, 0)
     `, [today]);
     console.log(`✅ Seeded Daily Earnings Record for ${today}`);
-  }
-
-  // 7. Seed Default Local Printer Agent
-  const existingAgent = await db.query('SELECT id FROM printer_agents WHERE pairing_token = $1', ['default_dev_agent_token']);
-  if (existingAgent.rows.length === 0) {
-    await db.query(`
-      INSERT INTO printer_agents (agent_name, machine_name, pairing_token, is_paired, is_active)
-      VALUES ('Counter Main Workstation', 'Yash-Xerox-Counter-Station', 'default_dev_agent_token', TRUE, TRUE)
-    `);
-    console.log('✅ Seeded Default Printer Agent');
   }
 
   console.log('🌟 Seeding Completed Successfully!');

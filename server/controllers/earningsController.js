@@ -1,44 +1,44 @@
 const db = require('../database/db');
+const { getShopDateString, getShopDateOffsetString, getShopMonthStartString } = require('../utils/dateUtils');
 
 // 1. Get Date-wise Earnings with Time Filter
 async function getEarnings(req, res) {
   try {
-    const { timeFilter = 'this_month', startDate, endDate } = req.query;
+    const { timeFilter = 'today', startDate, endDate } = req.query;
 
-    const now = new Date();
-    let computedStart = '';
-    let computedEnd = now.toISOString().slice(0, 10);
+    const todayStr = getShopDateString();
+    let computedStart = todayStr;
+    let computedEnd = todayStr;
 
     if (timeFilter === 'today') {
-      computedStart = computedEnd;
+      computedStart = todayStr;
     } else if (timeFilter === 'this_week') {
-      const d = new Date(now);
-      d.setDate(d.getDate() - d.getDay()); // Sunday
-      computedStart = d.toISOString().slice(0, 10);
+      const [y, m, d] = todayStr.split('-').map((n) => parseInt(n, 10));
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      computedStart = getShopDateOffsetString(-dt.getUTCDay());
     } else if (timeFilter === 'this_month') {
-      computedStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+      computedStart = getShopMonthStartString();
     } else if (timeFilter === 'last_month') {
-      const prevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const lastDayPrevMonth = new Date(now.getFullYear(), now.getMonth(), 0);
+      const [y, m] = todayStr.split('-').map((n) => parseInt(n, 10));
+      const prevMonth = new Date(Date.UTC(y, m - 2, 1));
+      const lastDayPrevMonth = new Date(Date.UTC(y, m - 1, 0));
       computedStart = prevMonth.toISOString().slice(0, 10);
       computedEnd = lastDayPrevMonth.toISOString().slice(0, 10);
     } else if (timeFilter === 'last_3_months') {
-      const d = new Date(now.getFullYear(), now.getMonth() - 3, 1);
-      computedStart = d.toISOString().slice(0, 10);
+      const [y, m] = todayStr.split('-').map((n) => parseInt(n, 10));
+      computedStart = new Date(Date.UTC(y, m - 4, 1)).toISOString().slice(0, 10);
     } else if (timeFilter === 'last_6_months') {
-      const d = new Date(now.getFullYear(), now.getMonth() - 6, 1);
-      computedStart = d.toISOString().slice(0, 10);
+      const [y, m] = todayStr.split('-').map((n) => parseInt(n, 10));
+      computedStart = new Date(Date.UTC(y, m - 7, 1)).toISOString().slice(0, 10);
     } else if (timeFilter === 'last_year') {
-      computedStart = `${now.getFullYear() - 1}-01-01`;
-      computedEnd = `${now.getFullYear() - 1}-12-31`;
+      const yearNum = parseInt(todayStr.slice(0, 4), 10);
+      computedStart = `${yearNum - 1}-01-01`;
+      computedEnd = `${yearNum - 1}-12-31`;
     } else if (timeFilter === 'custom' && startDate && endDate) {
       computedStart = startDate;
       computedEnd = endDate;
     } else {
-      // Default last 30 days
-      const d = new Date(now);
-      d.setDate(d.getDate() - 30);
-      computedStart = d.toISOString().slice(0, 10);
+      computedStart = getShopDateOffsetString(-30);
     }
 
     // Sync daily earnings from orders table to ensure completed orders, pages printed, and collected revenue are 100% accurate

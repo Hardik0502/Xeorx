@@ -1,6 +1,8 @@
 import axios from 'axios';
 
-// Compute dynamic base API URL: supports custom URL, Vercel VITE_API_URL, or local fallback /api
+// Dynamic API Base URL Resolution:
+// Always resolves to VITE_API_URL in production so customers on mobile phones
+// automatically connect to the persistent cloud backend without localStorage config.
 export function getApiBaseUrl() {
   if (typeof window !== 'undefined') {
     const custom = localStorage.getItem('yx_api_url');
@@ -9,9 +11,9 @@ export function getApiBaseUrl() {
       return raw.endsWith('/api') ? raw : `${raw}/api`;
     }
   }
-  const envApiUrl = import.meta.env.VITE_API_URL;
-  if (envApiUrl && envApiUrl.trim()) {
-    const raw = envApiUrl.trim().replace(/\/+$/, '');
+  const envUrl = import.meta.env.VITE_API_URL;
+  if (envUrl && envUrl.trim()) {
+    const raw = envUrl.trim().replace(/\/+$/, '');
     return raw.endsWith('/api') ? raw : `${raw}/api`;
   }
   return '/api';
@@ -42,19 +44,37 @@ const api = axios.create({
   },
 });
 
-// Dynamically ensure the latest baseURL is used on every request
 api.interceptors.request.use((config) => {
   config.baseURL = getApiBaseUrl();
   const token = localStorage.getItem('yx_token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
-  // If sending FormData, delete Content-Type so browser sets boundary automatically
   if (config.data instanceof FormData) {
     delete config.headers['Content-Type'];
   }
   return config;
 });
+
+async function withRetry(fn, maxAttempts = 3, baseDelayMs = 800) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn(attempt);
+    } catch (err) {
+      lastErr = err;
+      const status = err.response?.status;
+      // Do not retry validation / 4xx errors
+      if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        throw err;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, baseDelayMs * attempt));
+      }
+    }
+  }
+  throw lastErr;
+}
 
 // Authentication APIs
 export const authApi = {
@@ -68,90 +88,177 @@ export const authApi = {
 export const orderApi = {
   getOrders: (params = {}) => api.get('/orders', { params }),
   createOrder: (orderData) => api.post('/orders', orderData),
-  syncOrders: (data) => api.post('/orders/sync', data),
   trackOrder: (trackingToken) => api.get(`/orders/track/${trackingToken}`),
-  acceptOrder: (id, payload) => api.post(`/orders/${id}/accept`, typeof payload === 'object' ? payload : { printerId: payload }),
+  acceptOrder: (id, payload) =>
+    api.post(`/orders/${id}/accept`, typeof payload === 'object' ? payload : { printerId: payload }),
   rejectOrder: (id, rejectionReason) => api.post(`/orders/${id}/reject`, { rejectionReason }),
-  reacceptOrder: (id, payload) => api.post(`/orders/${id}/reaccept`, typeof payload === 'object' ? payload : { printerId: payload }),
+  reacceptOrder: (id, payload) =>
+    api.post(`/orders/${id}/reaccept`, typeof payload === 'object' ? payload : { printerId: payload }),
   resumePrinting: (id, printerId) => api.post(`/orders/${id}/resume-printing`, { printerId }),
   markReady: (id) => api.post(`/orders/${id}/mark-ready`),
   markCompleted: (id, data = {}) => api.post(`/orders/${id}/mark-completed`, data),
   deleteOperationalHistory: (data) => api.post('/orders/delete-operational-history', data),
+  getFailedJobs: () => api.get('/orders/print-jobs/failed'),
+  retryPrintJob: (jobId, printerId = null) =>
+    api.post(`/orders/print-jobs/${jobId}/retry`, { printerId }),
+  cancelPrintJob: (jobId) => api.post(`/orders/print-jobs/${jobId}/cancel`),
+  downloadDocumentUrl: (docId) => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('yx_token') || '' : '';
+    const q = token ? `?token=${encodeURIComponent(token)}` : '';
+    return `${getApiBaseUrl()}/orders/documents/${docId}/download${q}`;
+  },
   exportOrdersCsvUrl: (params = {}) => {
-    const query = new URLSearchParams(params).toString();
-    return `${getApiBaseUrl()}/orders/export-csv?${query}`;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('yx_token') || '' : '';
+    const sp = new URLSearchParams(params);
+    if (token) sp.set('token', token);
+    return `${getApiBaseUrl()}/orders/export-csv?${sp.toString()}`;
   },
 };
 
-// Document Upload APIs (Direct + Chunked Resumable without artificial limits)
+// Document Upload APIs (Supports S3 Presigned Put/Multipart + Resumable Streaming Chunks + Processing Status)
 export const uploadApi = {
-  uploadDirect: (file, onProgress) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    return api.post('/upload', formData, {
-      onUploadProgress: (progressEvent) => {
-        if (onProgress && progressEvent.total) {
-          const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
-          onProgress(percent);
-        }
-      },
-    });
-  },
-
-  uploadMultiple: (files, onProgress) => {
-    const formData = new FormData();
-    for (const file of files) {
-      formData.append('files', file);
-    }
-    return api.post('/upload/multiple', formData, {
-      onUploadProgress: (progressEvent) => {
-        if (onProgress && progressEvent.total) {
-          const percent = Math.round((progressEvent.loaded * 100) / progressEvent.total);
-          onProgress(percent);
-        }
-      },
-    });
-  },
-
-  // Resumable Chunked Upload for ultra-large files
-  uploadChunked: async (file, onProgress, chunkSize = 5 * 1024 * 1024) => {
-    const totalChunks = Math.ceil(file.size / chunkSize);
-    const uploadId = 'up_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-
-    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-      const start = chunkIndex * chunkSize;
-      const end = Math.min(file.size, start + chunkSize);
-      const chunk = file.slice(start, end);
-
-      const formData = new FormData();
-      formData.append('chunk', chunk, `${file.name}.part${chunkIndex}`);
-      formData.append('uploadId', uploadId);
-      formData.append('chunkIndex', chunkIndex);
-      formData.append('totalChunks', totalChunks);
-
-      await api.post('/upload/chunk', formData);
-
-      if (onProgress) {
-        const percent = Math.round(((chunkIndex + 1) * 100) / totalChunks);
-        onProgress(percent);
-      }
-    }
-
-    // Complete and assemble chunks on server
-    const completeRes = await api.post('/upload/chunk-complete', {
-      uploadId,
+  /**
+   * Unified resilient upload pipeline:
+   * 1. Initializes session via /upload/init
+   * 2. Uploads bytes directly to S3/R2 (or via resumable chunked/direct backend endpoints) with retries & progress
+   * 3. Triggers backend document verification & exact page counting
+   */
+  uploadSmart: async (file, { onProgress, onStage } = {}) => {
+    const chunkSize = 5 * 1024 * 1024; // 5 MB chunks
+    const initRes = await api.post('/upload/init', {
       fileName: file.name,
-      totalChunks,
-      mimeType: file.type,
+      fileSizeBytes: file.size,
+      mimeType: file.type || 'application/octet-stream',
+      chunkSize,
     });
 
-    return completeRes;
+    if (!initRes.data?.success) {
+      throw new Error(initRes.data?.message || 'Failed to initialize upload session.');
+    }
+
+    const { mode, documentId, presignedUrl, partUrls, partSize, uploadId, totalChunks } = initRes.data;
+
+    try {
+      if (mode === 's3_put') {
+        if (onStage) onStage('uploading');
+        await withRetry(() =>
+          axios.put(presignedUrl, file, {
+            headers: { 'Content-Type': file.type || 'application/octet-stream' },
+            onUploadProgress: (ev) => {
+              if (onProgress && ev.total) {
+                onProgress(Math.min(99, Math.round((ev.loaded * 100) / ev.total)));
+              }
+            },
+          })
+        );
+        if (onStage) onStage('processing');
+        return await api.post('/upload/complete', { documentId });
+      }
+
+      if (mode === 's3_multipart') {
+        if (onStage) onStage('uploading');
+        const uploadedBytesByPart = {};
+        const completedParts = [];
+        for (const part of partUrls) {
+          const start = (part.partNumber - 1) * partSize;
+          const end = Math.min(file.size, start + partSize);
+          const blob = file.slice(start, end);
+
+          const putRes = await withRetry(() =>
+            axios.put(part.url, blob, {
+              headers: { 'Content-Type': 'application/octet-stream' },
+              onUploadProgress: (ev) => {
+                uploadedBytesByPart[part.partNumber] = ev.loaded;
+                if (onProgress) {
+                  const loadedSum = Object.values(uploadedBytesByPart).reduce((a, b) => a + b, 0);
+                  onProgress(Math.min(99, Math.round((loadedSum * 100) / file.size)));
+                }
+              },
+            })
+          );
+          uploadedBytesByPart[part.partNumber] = blob.size;
+          completedParts.push({
+            PartNumber: part.partNumber,
+            ETag: putRes.headers.etag || putRes.headers.ETag,
+          });
+        }
+        if (onStage) onStage('processing');
+        return await api.post('/upload/complete', { documentId, parts: completedParts });
+      }
+
+      if (mode === 'backend_chunked') {
+        if (onStage) onStage('uploading');
+        let alreadyUploaded = new Set();
+        try {
+          const statusRes = await api.get(`/upload/chunk-status/${uploadId}`);
+          if (statusRes.data?.uploadedChunks) {
+            alreadyUploaded = new Set(statusRes.data.uploadedChunks);
+          }
+        } catch (e) {}
+
+        for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+          if (!alreadyUploaded.has(chunkIndex)) {
+            const start = chunkIndex * chunkSize;
+            const end = Math.min(file.size, start + chunkSize);
+            const chunk = file.slice(start, end);
+
+            const formData = new FormData();
+            formData.append('chunk', chunk, `${file.name}.part${chunkIndex}`);
+            formData.append('uploadId', uploadId);
+            formData.append('chunkIndex', chunkIndex);
+            formData.append('totalChunks', totalChunks);
+
+            await withRetry(() => api.post('/upload/chunk', formData));
+          }
+          if (onProgress) {
+            onProgress(Math.min(99, Math.round(((chunkIndex + 1) * 100) / totalChunks)));
+          }
+        }
+
+        if (onStage) onStage('processing');
+        return await api.post('/upload/chunk-complete', {
+          uploadId,
+          documentId,
+          fileName: file.name,
+          totalChunks,
+          expectedSizeBytes: file.size,
+          mimeType: file.type || 'application/octet-stream',
+        });
+      }
+
+      // Default: backend_direct
+      if (onStage) onStage('uploading');
+      const formData = new FormData();
+      formData.append('documentId', documentId);
+      formData.append('file', file);
+
+      return await withRetry(() =>
+        api.post('/upload', formData, {
+          onUploadProgress: (ev) => {
+            if (onProgress && ev.total) {
+              const pct = Math.round((ev.loaded * 100) / ev.total);
+              onProgress(Math.min(99, pct));
+              if (pct >= 100 && onStage) {
+                onStage('processing');
+              }
+            }
+          },
+        })
+      );
+    } catch (err) {
+      if (err.response?.status && err.response.status >= 400 && err.response.status < 500) {
+        api.post('/upload/abort', { documentId, uploadId }).catch(() => {});
+      }
+      throw err;
+    }
   },
 };
 
-// Printer Fleet APIs
+// Printer Fleet & Agent PC APIs
 export const printerApi = {
   getPrinters: () => api.get('/printers'),
+  getAgents: () => api.get('/printers/agents'),
+  revokeAgent: (agentId) => api.post(`/printers/agents/${agentId}/revoke`),
   getSystemPrinters: (params = {}) => api.get('/printers/system-printers', { params }),
   testNetworkPrinter: (data) => api.post('/printers/test-network', data),
   addPrinter: (data) => api.post('/printers', data),
@@ -177,8 +284,10 @@ export const serviceApi = {
 export const earningsApi = {
   getEarnings: (params) => api.get('/earnings', { params }),
   exportCsvUrl: (params = {}) => {
-    const query = new URLSearchParams(params).toString();
-    return `${getApiBaseUrl()}/earnings/export-csv?${query}`;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('yx_token') || '' : '';
+    const sp = new URLSearchParams(params);
+    if (token) sp.set('token', token);
+    return `${getApiBaseUrl()}/earnings/export-csv?${sp.toString()}`;
   },
 };
 

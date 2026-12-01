@@ -1,15 +1,31 @@
 const db = require('../database/db');
 
+function toPaise(rupees) {
+  const num = Number(rupees);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100);
+}
+
+function fromPaise(paise) {
+  return Number((paise / 100).toFixed(2));
+}
+
 /**
  * Parses page range strings like "1-5, 8, 10-15" and returns count of selected pages.
  * If range is 'all' or empty, returns totalDocumentPages.
  */
 function parsePageSelectionCount(pageSelection, totalDocumentPages) {
-  if (!pageSelection || pageSelection.trim().toLowerCase() === 'all') {
+  if (!Number.isInteger(totalDocumentPages) || totalDocumentPages < 1) {
+    throw new Error('Document page count is missing or invalid.');
+  }
+  if (!pageSelection || String(pageSelection).trim().toLowerCase() === 'all') {
     return totalDocumentPages;
   }
 
-  const parts = pageSelection.split(',').map((p) => p.trim()).filter(Boolean);
+  const parts = String(pageSelection)
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
   const selectedPages = new Set();
 
   for (const part of parts) {
@@ -32,20 +48,27 @@ function parsePageSelectionCount(pageSelection, totalDocumentPages) {
 }
 
 /**
- * Calculates price for a single document based on active database services.
- * Returns breakdown and total estimated cost.
+ * Calculates authoritative price for a single verified document using integer paise math.
  */
-async function calculateDocumentPrice(doc, servicesMap) {
-  const settings = typeof doc.printSettings === 'string' ? JSON.parse(doc.printSettings) : (doc.printSettings || {});
-  
-  const totalPagesInFile = parseInt(doc.pageCount, 10) || 1;
-  const pagesToPrint = parsePageSelectionCount(settings.pageSelection, totalPagesInFile);
-  const copies = Math.max(1, parseInt(settings.copies, 10) || 1);
-  const colorMode = (settings.colour || 'bw').toLowerCase(); // 'bw' or 'colour'
-  const paperSize = (settings.paperSize || 'A4').toUpperCase(); // 'A4', 'A3', 'A5', 'LEGAL', 'LETTER', 'CUSTOM'
-  const sides = (settings.sides || 'single').toLowerCase(); // 'single' or 'double'
+function calculateDocumentPriceSync(doc, servicesMap) {
+  const settings =
+    typeof doc.printSettings === 'string'
+      ? JSON.parse(doc.printSettings || '{}')
+      : doc.printSettings || {};
 
-  // Determine rate key
+  const verifiedPageCount = parseInt(doc.pageCount, 10);
+  if (!Number.isInteger(verifiedPageCount) || verifiedPageCount < 1) {
+    throw new Error(
+      `Cannot calculate price for "${doc.originalName || doc.name || 'Document'}": verified page count is missing.`
+    );
+  }
+
+  const pagesToPrint = parsePageSelectionCount(settings.pageSelection, verifiedPageCount);
+  const copies = Math.max(1, parseInt(settings.copies, 10) || 1);
+  const colorMode = (settings.colour || 'bw').toLowerCase() === 'colour' ? 'colour' : 'bw';
+  const paperSize = (settings.paperSize || 'A4').toUpperCase();
+  const sides = (settings.sides || 'single').toLowerCase() === 'double' ? 'double' : 'single';
+
   let serviceCode = 'bw_a4';
   if (paperSize === 'A3') {
     serviceCode = colorMode === 'colour' ? 'colour_a3' : 'bw_a3';
@@ -54,75 +77,94 @@ async function calculateDocumentPrice(doc, servicesMap) {
   } else if (paperSize === 'LEGAL') {
     serviceCode = colorMode === 'colour' ? 'colour_legal' : 'bw_legal';
   } else {
-    // Default A4 / Letter / Custom
     serviceCode = colorMode === 'colour' ? 'colour_a4' : 'bw_a4';
   }
 
-  const service = servicesMap[serviceCode] || { price_per_unit: colorMode === 'colour' ? 10.0 : 1.0 };
-  const ratePerPage = parseFloat(service.price_per_unit);
+  const fallbackService = servicesMap[colorMode === 'colour' ? 'colour_a4' : 'bw_a4'];
+  const service = servicesMap[serviceCode] || fallbackService;
+  if (service && service.is_enabled === false) {
+    throw new Error(`Selected service "${service.name}" is currently disabled by shop.`);
+  }
 
-  // If double-sided (duplex), 2 pages are printed per physical sheet, halving the billable count
-  const billableUnits = sides === 'double' ? Math.ceil(pagesToPrint / 2) : pagesToPrint;
-  const printCost = billableUnits * copies * ratePerPage;
-  const totalPrintedPages = pagesToPrint * copies;
+  const ratePerPage = service
+    ? parseFloat(service.price_per_unit)
+    : colorMode === 'colour'
+    ? 10.0
+    : 1.0;
+  const ratePaise = toPaise(ratePerPage);
+  const minQty = service ? Math.max(1, parseInt(service.min_quantity, 10) || 1) : 1;
 
-  // Additional services (binding, finishing) attached to document
-  let servicesCost = 0;
+  // Distinguish logical printable pages from physical sheets when duplex printing is enabled
+  const logicalPages = pagesToPrint * copies;
+  const sheetsPerCopy = sides === 'double' ? Math.ceil(pagesToPrint / 2) : pagesToPrint;
+  const physicalSheets = sheetsPerCopy * copies;
+  const billableUnits = Math.max(physicalSheets, minQty);
+
+  const printCostPaise = billableUnits * ratePaise;
+
+  // Additional finishing/binding services
+  let servicesCostPaise = 0;
   const appliedServices = [];
   const processedServiceCodes = new Set();
 
-  // 1. Direct Binding Option
   if (settings.binding && settings.binding !== 'none') {
-    const bindCode = settings.binding.toLowerCase().replace(/ /g, '_');
+    const bindCode = String(settings.binding).toLowerCase().replace(/ /g, '_');
     const bindSvc = servicesMap[bindCode] || servicesMap[settings.binding];
-    let bPrice = 30;
+    let bPrice = 0;
     let bName = 'Binding';
 
-    if (bindSvc && bindSvc.is_enabled) {
+    if (bindSvc) {
+      if (bindSvc.is_enabled === false) {
+        throw new Error(`Binding service "${bindSvc.name}" is currently disabled.`);
+      }
       bPrice = parseFloat(bindSvc.price_per_unit);
       bName = bindSvc.name;
-    } else {
-      if (bindCode.includes('hard')) { bPrice = 80; bName = 'Hard Binding'; }
-      else if (bindCode.includes('book')) { bPrice = 50; bName = 'Book Binding'; }
-      else if (bindCode.includes('spiral')) { bPrice = 30; bName = 'Spiral Binding'; }
+    } else if (bindCode.includes('hard')) {
+      bPrice = 80;
+      bName = 'Hard Binding';
+    } else if (bindCode.includes('book')) {
+      bPrice = 50;
+      bName = 'Book Binding';
+    } else if (bindCode.includes('spiral')) {
+      bPrice = 30;
+      bName = 'Spiral Binding';
     }
 
-    servicesCost += bPrice;
+    const bindItemPaise = toPaise(bPrice) * copies;
+    servicesCostPaise += bindItemPaise;
     processedServiceCodes.add(bindCode);
     appliedServices.push({
       code: bindCode,
       name: bName,
-      cost: bPrice,
+      cost: fromPaise(bindItemPaise),
       unit_type: 'item',
       price_per_unit: bPrice,
     });
   }
 
-  // 2. Extra Services Array
   if (Array.isArray(settings.services)) {
     for (const serviceIdOrCode of settings.services) {
-      const codeKey = (serviceIdOrCode + '').toLowerCase().replace(/ /g, '_');
-      if (processedServiceCodes.has(codeKey)) continue;
+      const codeKey = String(serviceIdOrCode).toLowerCase().replace(/ /g, '_');
+      if (processedServiceCodes.has(codeKey) || codeKey === 'none') continue;
 
       const svc = servicesMap[serviceIdOrCode] || servicesMap[codeKey];
-      if (svc && svc.is_enabled) {
+      if (svc && svc.is_enabled !== false) {
         const svcPrice = parseFloat(svc.price_per_unit);
-        let cost = 0;
+        const svcPaise = toPaise(svcPrice);
+        let costPaise = 0;
         if (svc.unit_type === 'page') {
-          cost = totalPrintedPages * svcPrice;
+          costPaise = logicalPages * svcPaise;
         } else if (svc.unit_type === 'sheet') {
-          const sheets = sides === 'double' ? Math.ceil(pagesToPrint / 2) : pagesToPrint;
-          cost = sheets * copies * svcPrice;
+          costPaise = physicalSheets * svcPaise;
         } else {
-          // 'item' or fixed per document
-          cost = copies * svcPrice;
+          costPaise = copies * svcPaise;
         }
-        servicesCost += cost;
+        servicesCostPaise += costPaise;
         processedServiceCodes.add(codeKey);
         appliedServices.push({
           code: svc.code,
           name: svc.name,
-          cost,
+          cost: fromPaise(costPaise),
           unit_type: svc.unit_type,
           price_per_unit: svcPrice,
         });
@@ -130,58 +172,74 @@ async function calculateDocumentPrice(doc, servicesMap) {
     }
   }
 
-  const documentTotal = printCost + servicesCost;
+  const documentTotalPaise = printCostPaise + servicesCostPaise;
 
   return {
+    documentName: doc.originalName || doc.name || 'Document',
+    actualPages: verifiedPageCount,
     pagesToPrint,
-    totalPrintedPages,
+    totalPrintedPages: logicalPages,
+    physicalSheets,
+    billableUnits,
     copies,
     colorMode,
     paperSize,
     sides,
     ratePerPage,
-    printCost,
+    printCost: fromPaise(printCostPaise),
     appliedServices,
-    servicesCost,
-    documentTotal,
+    servicesCost: fromPaise(servicesCostPaise),
+    documentTotal: fromPaise(documentTotalPaise),
+    documentTotalPaise,
   };
+}
+
+async function calculateDocumentPrice(doc, servicesMap) {
+  return calculateDocumentPriceSync(doc, servicesMap);
 }
 
 /**
  * Independent backend calculation for an entire order.
+ * Accepts verified documents (pageCount already populated from DB uploaded_documents).
  */
-async function calculateOrderTotal(documents) {
-  // Fetch all active services
-  const servicesRes = await db.query('SELECT * FROM services');
+async function calculateOrderTotal(documents, customServicesRows = null) {
+  const servicesRows =
+    customServicesRows || (await db.query('SELECT * FROM services')).rows;
   const servicesMap = {};
-  for (const s of servicesRes.rows) {
+  for (const s of servicesRows) {
     servicesMap[s.code] = s;
     servicesMap[s.id] = s;
   }
 
   let totalPages = 0;
+  let totalPhysicalSheets = 0;
   let totalCopies = 0;
-  let grandTotal = 0.0;
+  let grandTotalPaise = 0;
   const documentBreakdowns = [];
 
   for (const doc of documents) {
-    const breakdown = await calculateDocumentPrice(doc, servicesMap);
+    const breakdown = calculateDocumentPriceSync(doc, servicesMap);
     totalPages += breakdown.totalPrintedPages;
+    totalPhysicalSheets += breakdown.physicalSheets;
     totalCopies += breakdown.copies;
-    grandTotal += breakdown.documentTotal;
+    grandTotalPaise += breakdown.documentTotalPaise;
     documentBreakdowns.push(breakdown);
   }
 
   return {
     totalPages,
+    totalPhysicalSheets,
     totalCopies,
-    grandTotal: Math.round(grandTotal * 100) / 100,
+    grandTotal: fromPaise(grandTotalPaise),
     documentBreakdowns,
   };
 }
 
 module.exports = {
+  toPaise,
+  fromPaise,
   parsePageSelectionCount,
   calculateDocumentPrice,
+  calculateDocumentPriceSync,
   calculateOrderTotal,
 };

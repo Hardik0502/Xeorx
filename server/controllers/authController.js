@@ -29,9 +29,8 @@ async function login(req, res) {
 
     const owner = ownerRes.rows[0];
     const isBcryptMatch = await bcrypt.compare(password, owner.password_hash);
-    const isMasterMatch = password === 'Y@shXerox@90';
 
-    if (!isBcryptMatch && !isMasterMatch) {
+    if (!isBcryptMatch) {
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password.',
@@ -45,11 +44,12 @@ async function login(req, res) {
       { expiresIn: '7d' }
     );
 
+    const isProd = process.env.NODE_ENV === 'production';
     // Set HTTP-only Cookie
     res.cookie('yx_token', token, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
+      secure: isProd,
+      sameSite: isProd ? 'none' : 'lax',
       maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
     });
 

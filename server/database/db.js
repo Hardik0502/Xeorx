@@ -34,7 +34,7 @@ async function initDB() {
   // Fallback to PGlite (Embedded persistent PostgreSQL engine)
   try {
     const { PGlite } = require('@electric-sql/pglite');
-    const dataDir = path.join(__dirname, '..', 'data', 'pgdata');
+    const dataDir = process.env.PGDATA_DIR || path.join(__dirname, '..', 'data', 'pgdata');
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }
@@ -151,8 +151,20 @@ async function transaction(callback) {
   }
 }
 
+async function closeDB() {
+  if (pool) {
+    await pool.end();
+    pool = null;
+  }
+  if (pgliteInstance) {
+    await pgliteInstance.close();
+    pgliteInstance = null;
+  }
+}
+
 module.exports = {
   initDB,
+  closeDB,
   query,
   exec,
   transaction,

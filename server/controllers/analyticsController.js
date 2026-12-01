@@ -1,15 +1,12 @@
 const db = require('../database/db');
+const { getShopDateString, getShopDateOffsetString } = require('../utils/dateUtils');
 
 // Analytics Controller - Modern Business Intelligence
 async function getAnalytics(req, res) {
   try {
     const { comparison = 'today_vs_yesterday' } = req.query;
-    const now = new Date();
-    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
+    const todayStr = getShopDateString();
+    const yesterdayStr = getShopDateOffsetString(-1);
 
     // 1. Precise Today vs Yesterday Totals
     const todayAggRes = await db.query(`

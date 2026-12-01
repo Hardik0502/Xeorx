@@ -29,21 +29,21 @@ import {
   Layers,
 } from 'lucide-react';
 import { orderApi, printerApi } from '../../services/api';
-import { getSocket } from '../../services/socket';
+import { getSocket, joinOwnerMonitoring } from '../../services/socket';
 
 export default function OrdersDashboard() {
-  const [orders, setOrders] = useState(() => {
-    try {
-      const cached = localStorage.getItem('yx_persisted_orders_v1');
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {}
-    return [];
+  const [orders, setOrders] = useState([]);
+  const [summary, setSummary] = useState({
+    total_today: 0,
+    pending_count: 0,
+    accepted_count: 0,
+    printing_count: 0,
+    completed_count: 0,
+    rejected_count: 0,
   });
-  const [summary, setSummary] = useState({});
   const [printers, setPrinters] = useState([]);
+  const [failedJobs, setFailedJobs] = useState([]);
+  const [livePrinterAlert, setLivePrinterAlert] = useState(null);
   const [loading, setLoading] = useState(true);
 
   // Filters & Search
@@ -85,7 +85,10 @@ export default function OrdersDashboard() {
   // Real-time Incoming Order Alert Popup
   const [incomingOrderPopup, setIncomingOrderPopup] = useState(null);
   const knownOrderIdsRef = useRef(new Set());
+  const processedEventIdsRef = useRef(new Set());
   const isInitialLoadRef = useRef(true);
+  const filtersRef = useRef({ statusFilter, searchQuery, sortBy, page, dateScope });
+  filtersRef.current = { statusFilter, searchQuery, sortBy, page, dateScope };
 
   // Audio tone generator for real-time alert chime
   const playAlertTone = () => {
@@ -114,21 +117,145 @@ export default function OrdersDashboard() {
   // Real-time "Token Printed!" Popup Modal
   const [printedPopup, setPrintedPopup] = useState(null);
 
-  useEffect(() => {
-    fetchOrders();
-    fetchPrinters();
+  const normalizeOrder = (o) => ({
+    ...o,
+    token_number: o.token_number || o.tokenNumber,
+    customer_name: o.customer_name || o.customerName || 'Walk-in Customer',
+    total_pages: o.total_pages ?? o.totalPages ?? 1,
+    total_copies: o.total_copies ?? o.totalCopies ?? 1,
+    total_estimated_price: o.total_estimated_price ?? o.totalCost ?? o.total_cost ?? '0.00',
+    created_at: o.created_at || o.createdAt || new Date().toISOString(),
+  });
 
-    // Socket real-time updates
-    const socket = getSocket();
-    const handleNewOrder = (payload) => {
-      fetchOrders();
-      if (payload?.order) {
-        setIncomingOrderPopup(payload.order);
-        playAlertTone();
+  const isDuplicateEvent = (eventId) => {
+    if (!eventId) return false;
+    if (processedEventIdsRef.current.has(eventId)) return true;
+    processedEventIdsRef.current.add(eventId);
+    if (processedEventIdsRef.current.size > 400) {
+      const first = processedEventIdsRef.current.values().next().value;
+      processedEventIdsRef.current.delete(first);
+    }
+    return false;
+  };
+
+  const fetchOrders = async () => {
+    const f = filtersRef.current;
+    try {
+      const res = await orderApi.getOrders({
+        status: f.statusFilter,
+        search: f.searchQuery,
+        sortBy: f.sortBy,
+        page: f.page,
+        limit: 30,
+        date: f.dateScope === 'all' ? 'all' : undefined,
+      });
+      if (res.data?.success) {
+        const fetchedOrders = (res.data.orders || []).map(normalizeOrder);
+
+        if (!isInitialLoadRef.current) {
+          const freshPending = fetchedOrders.find(
+            (o) =>
+              (o.status === 'pending' || !o.status) &&
+              !knownOrderIdsRef.current.has(String(o.id))
+          );
+          if (freshPending) {
+            setIncomingOrderPopup(freshPending);
+            playAlertTone();
+          }
+        } else {
+          isInitialLoadRef.current = false;
+        }
+
+        fetchedOrders.forEach((o) => knownOrderIdsRef.current.add(String(o.id)));
+        setOrders(fetchedOrders);
+        if (res.data.summary) setSummary(res.data.summary);
+        setTotalPages(res.data.pagination?.totalPages || 1);
       }
+    } catch (err) {
+      console.error('Fetch Orders Error:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const fetchFailedJobs = async () => {
+    try {
+      const res = await orderApi.getFailedJobs();
+      if (res.data?.success) {
+        setFailedJobs(res.data.jobs || []);
+      }
+    } catch (e) {}
+  };
+
+  const fetchPrinters = async () => {
+    try {
+      const res = await printerApi.getPrinters();
+      if (res.data?.success) {
+        setPrinters(res.data.printers || []);
+        const defaultP =
+          res.data.printers.find((p) => p.is_default && p.is_enabled && p.is_online) ||
+          res.data.printers.find((p) => p.is_enabled && p.is_online) ||
+          res.data.printers[0];
+        if (defaultP) setSelectedPrinterId(defaultP.id);
+      }
+    } catch (e) {
+      console.warn('Could not fetch printers:', e);
+    }
+  };
+
+  // Single-mount Socket.IO subscription (prevents duplicate listeners on filter/tab switches)
+  useEffect(() => {
+    joinOwnerMonitoring();
+    fetchPrinters();
+    fetchFailedJobs();
+
+    const socket = getSocket();
+
+    const handleConnect = () => {
+      joinOwnerMonitoring();
+      fetchOrders();
+      fetchPrinters();
+      fetchFailedJobs();
     };
 
-    const handleStatusUpdate = () => fetchOrders();
+    const handleSummarySync = (payload) => {
+      if (isDuplicateEvent(payload?.eventId)) return;
+      if (payload?.summary) {
+        setSummary(payload.summary);
+      }
+      fetchOrders();
+    };
+
+    const handleNewOrder = (payload) => {
+      if (isDuplicateEvent(payload?.eventId)) return;
+      if (payload?.summary) {
+        setSummary(payload.summary);
+      }
+      if (payload?.order) {
+        const ord = normalizeOrder(payload.order);
+        knownOrderIdsRef.current.add(String(ord.id));
+        setIncomingOrderPopup(ord);
+        playAlertTone();
+      }
+      fetchOrders();
+    };
+
+    const handleStatusUpdate = (payload) => {
+      if (isDuplicateEvent(payload?.eventId)) return;
+      if (payload?.summary) {
+        setSummary(payload.summary);
+      }
+      if (payload?.order) {
+        const updatedOrd = normalizeOrder(payload.order);
+        setOrders((prev) => {
+          const exists = prev.some((o) => String(o.id) === String(updatedOrd.id));
+          if (!exists) return prev;
+          return prev.map((o) => (String(o.id) === String(updatedOrd.id) ? updatedOrd : o));
+        });
+      }
+      fetchOrders();
+      fetchFailedJobs();
+    };
 
     const handlePrintProgress = (data) => {
       if (data?.orderId) {
@@ -140,6 +267,7 @@ export default function OrdersDashboard() {
     };
 
     const handlePrintedPopup = (data) => {
+      if (isDuplicateEvent(data?.eventId)) return;
       if (data) {
         setPrintedPopup(data);
         confetti({
@@ -150,120 +278,60 @@ export default function OrdersDashboard() {
         });
       }
       fetchOrders();
+      fetchPrinters();
+      fetchFailedJobs();
     };
 
+    const handlePrinterError = (data) => {
+      if (isDuplicateEvent(data?.eventId)) return;
+      setLivePrinterAlert({
+        printerName: data?.printerName || 'Printer',
+        message: data?.errorMessage || 'Printer error occurred.',
+        documentName: data?.documentName,
+        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      });
+      fetchPrinters();
+      fetchFailedJobs();
+    };
+
+    const handlePrintersUpdated = () => {
+      fetchPrinters();
+    };
+
+    socket.on('connect', handleConnect);
+    socket.on('orders:summary_sync', handleSummarySync);
     socket.on('order:new', handleNewOrder);
     socket.on('order:status_updated', handleStatusUpdate);
     socket.on('order:print_progress', handlePrintProgress);
     socket.on('order:printed_popup', handlePrintedPopup);
+    socket.on('printer:error', handlePrinterError);
+    socket.on('printers:updated', handlePrintersUpdated);
 
-    // Fast 2.5s periodic sync fallback for zero-delay order detection
+    // Fallback polling ONLY when Socket.IO is disconnected
     const intervalId = setInterval(() => {
-      fetchOrders();
-    }, 2500);
+      if (!socket.connected) {
+        fetchOrders();
+        fetchFailedJobs();
+      }
+    }, 5000);
 
     return () => {
       clearInterval(intervalId);
+      socket.off('connect', handleConnect);
+      socket.off('orders:summary_sync', handleSummarySync);
       socket.off('order:new', handleNewOrder);
       socket.off('order:status_updated', handleStatusUpdate);
       socket.off('order:print_progress', handlePrintProgress);
       socket.off('order:printed_popup', handlePrintedPopup);
+      socket.off('printer:error', handlePrinterError);
+      socket.off('printers:updated', handlePrintersUpdated);
     };
+  }, []);
+
+  // Re-fetch when filter controls change
+  useEffect(() => {
+    fetchOrders();
   }, [statusFilter, searchQuery, sortBy, page, dateScope]);
-
-  const fetchOrders = async () => {
-    try {
-      const res = await orderApi.getOrders({
-        status: statusFilter,
-        search: searchQuery,
-        sortBy,
-        page,
-        limit: 30,
-        date: dateScope === 'all' ? 'all' : undefined,
-      });
-      if (res.data?.success) {
-        const fetchedOrders = (res.data.orders || []).map((o) => ({
-          ...o,
-          token_number: o.token_number || o.tokenNumber,
-          customer_name: o.customer_name || o.customerName || 'Walk-in Customer',
-          total_pages: o.total_pages ?? o.totalPages ?? 1,
-          total_copies: o.total_copies ?? o.totalCopies ?? 1,
-          total_estimated_price: o.total_estimated_price ?? o.totalCost ?? o.total_cost ?? '0.00',
-          created_at: o.created_at || o.createdAt || new Date().toISOString(),
-        }));
-
-        // Detect new incoming pending orders for real-time popup (fires after initial load)
-        if (!isInitialLoadRef.current) {
-          const freshPending = fetchedOrders.find(
-            (o) =>
-              (o.status === 'pending' || !o.status) &&
-              !knownOrderIdsRef.current.has(o.id) &&
-              !knownOrderIdsRef.current.has(String(o.id))
-          );
-          if (freshPending) {
-            setIncomingOrderPopup(freshPending);
-            playAlertTone();
-          }
-        } else {
-          isInitialLoadRef.current = false;
-        }
-
-        fetchedOrders.forEach((o) => {
-          knownOrderIdsRef.current.add(o.id);
-          knownOrderIdsRef.current.add(String(o.id));
-        });
-
-        if (fetchedOrders.length > 0) {
-          setOrders(fetchedOrders);
-          try {
-            localStorage.setItem('yx_persisted_orders_v1', JSON.stringify(fetchedOrders));
-          } catch (e) {}
-        } else {
-          // If server returned 0 orders, check if we have cached orders from last 24h
-          try {
-            const cached = localStorage.getItem('yx_persisted_orders_v1');
-            if (cached) {
-              const parsed = JSON.parse(cached);
-              const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
-              const validRecent = parsed.filter(
-                (o) => new Date(o.created_at || o.createdAt || o.id).getTime() > twentyFourHoursAgo
-              );
-              if (validRecent.length > 0) {
-                setOrders(validRecent);
-                orderApi.syncOrders?.({ orders: validRecent }).catch(() => {});
-              } else {
-                setOrders([]);
-              }
-            } else {
-              setOrders([]);
-            }
-          } catch (e) {
-            setOrders([]);
-          }
-        }
-
-        setSummary(res.data.summary || {});
-        setTotalPages(res.data.pagination?.totalPages || 1);
-      }
-    } catch (err) {
-      console.error('Fetch Orders Error:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchPrinters = async () => {
-    try {
-      const res = await printerApi.getPrinters();
-      if (res.data.success) {
-        setPrinters(res.data.printers);
-        const defaultP = res.data.printers.find((p) => p.is_default && p.is_online) || res.data.printers.find(p => p.is_online) || res.data.printers[0];
-        if (defaultP) setSelectedPrinterId(defaultP.id);
-      }
-    } catch (e) {
-      console.warn('Could not fetch printers:', e);
-    }
-  };
 
   const toggleExpandOrder = (orderId) => {
     setExpandedOrderIds((prev) => {
@@ -314,33 +382,18 @@ export default function OrdersDashboard() {
 
   // Actions
   const handleAcceptOrder = async (order) => {
-    try {
-      const docPrinterMap = {};
-      const specialPrinterId = specialPrinterMap[order.id];
-
-      (order.documents || []).forEach((doc) => {
-        let s = {};
-        try {
-          s = typeof doc.print_settings === 'string' ? JSON.parse(doc.print_settings) : (doc.print_settings || {});
-        } catch (e) {}
-        const size = ((s.paperSize || 'A4') + '').toUpperCase();
-        if (size !== 'A4' && specialPrinterId) {
-          docPrinterMap[doc.id] = specialPrinterId;
-        } else if (docPrinterOverrideMap[doc.id]) {
-          docPrinterMap[doc.id] = docPrinterOverrideMap[doc.id];
-        }
-      });
-
-      const primaryPrinterId = selectedPrinterId || (printers.find(p => p.is_online)?.id);
-      await orderApi.acceptOrder(order.id, {
-        printerId: primaryPrinterId,
-        docPrinterMap,
-      });
-      fetchOrders();
-      fetchPrinters();
-    } catch (err) {
-      alert(err.response?.data?.message || 'Failed to accept order.');
+    // Let owner explicitly verify/select target printer (or pick another online printer if default is offline)
+    if (printers.length === 0) {
+      alert('No printers are connected yet. Go to Connected Printers to pair your Windows PC and connect a printer.');
+      return;
     }
+    const onlineP = printers.find((p) => p.is_default && p.is_enabled && p.is_online) || printers.find((p) => p.is_enabled && p.is_online);
+    if (onlineP) {
+      setSelectedPrinterId(onlineP.id);
+    } else if (printers[0]) {
+      setSelectedPrinterId(printers[0].id);
+    }
+    setAcceptingOrder(order);
   };
 
   const handleAcceptSubmit = async (e) => {
@@ -546,6 +599,86 @@ export default function OrdersDashboard() {
           </div>
         ))}
       </div>
+
+      {/* Live Printer Alert Banner */}
+      {livePrinterAlert && (
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-2xl flex items-start justify-between gap-3 text-xs text-red-800">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold">
+                Printer Alert ({livePrinterAlert.printerName} • {livePrinterAlert.time}):{' '}
+              </span>
+              <span>{livePrinterAlert.message}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLivePrinterAlert(null)}
+            className="text-red-600 font-bold hover:underline flex-shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Failed Print Jobs Monitor */}
+      {failedJobs.length > 0 && (
+        <div className="p-4 bg-red-50/70 border border-red-200 rounded-2xl space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-bold text-red-800">
+              <AlertTriangle className="w-4 h-4 text-red-600" />
+              <span>Failed Print Jobs Requiring Attention ({failedJobs.length})</span>
+            </div>
+            <span className="text-[10px] text-red-700">
+              Verify paper output before retrying to avoid duplicate pages.
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {failedJobs.slice(0, 5).map((job) => (
+              <div
+                key={job.id}
+                className="p-2.5 bg-white border border-red-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <span className="font-bold text-[#424D32]">
+                    #{job.token_number} — {job.original_name}
+                  </span>
+                  <span className="text-[#77786D] ml-2">({job.printer_name || 'Unknown Printer'})</span>
+                  <p className="text-[11px] text-red-600 mt-0.5">{job.error_message || 'Print job failed'}</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await orderApi.retryPrintJob(job.id, selectedPrinterId || job.printer_id);
+                        fetchFailedJobs();
+                        fetchOrders();
+                      } catch (err) {
+                        alert(err.response?.data?.message || 'Retry failed.');
+                      }
+                    }}
+                    className="px-2.5 py-1 bg-[#65734A] hover:bg-[#424D32] text-white rounded-lg text-[11px] font-bold"
+                  >
+                    Retry Job
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await orderApi.cancelPrintJob(job.id);
+                      fetchFailedJobs();
+                    }}
+                    className="px-2.5 py-1 bg-red-100 hover:bg-red-200 text-red-800 rounded-lg text-[11px] font-bold"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Filters and Search Bar */}
       <div className="bg-white p-4 rounded-2xl border border-[#E5E1D6] shadow-2xs flex flex-col md:flex-row gap-3 items-center justify-between">
@@ -955,7 +1088,7 @@ export default function OrdersDashboard() {
                               )}
 
                             <a
-                              href={`/api/orders/documents/${doc.id}/download`}
+                              href={orderApi.downloadDocumentUrl(doc.id)}
                               download
                               className="p-1.5 text-[#65734A] hover:bg-[#E7EBD9] rounded-lg transition-colors flex-shrink-0"
                               title="Download document"
@@ -1127,16 +1260,21 @@ export default function OrdersDashboard() {
                   className="w-full p-2.5 bg-[#F8F6F0] border border-[#E5E1D6] rounded-xl text-xs font-semibold text-[#424D32] focus:ring-2 focus:ring-[#65734A]"
                 >
                   {printers.map((p) => {
-                    const isOnline = p.is_online !== false && p.status !== 'disconnected';
+                    const isOnline = p.is_enabled !== false && p.is_online !== false && p.status !== 'disconnected';
                     return (
                       <option key={p.id} value={p.id} disabled={!isOnline}>
-                        {p.name} — {p.model} ({isOnline ? 'ONLINE' : 'DISCONNECTED / PAUSED'})
+                        {p.name} — {p.windows_printer_name} ({isOnline ? 'ONLINE' : 'OFFLINE / DISABLED'})
                       </option>
                     );
                   })}
                 </select>
+                {!printers.some((p) => p.is_enabled !== false && p.is_online !== false && p.status !== 'disconnected') && (
+                  <p className="text-[11px] text-red-600 font-bold mt-1.5">
+                    No online printers available! Start the Windows Printer Agent on your shop PC and ensure at least one printer is enabled & online.
+                  </p>
+                )}
                 <p className="text-[11px] text-[#77786D] mt-1">
-                  Approved documents automatically enter this physical printer's queue and print sequentially.
+                  Approved documents route automatically to selected/smart-routed printers and print sequentially.
                 </p>
               </div>
 
@@ -1363,7 +1501,7 @@ export default function OrdersDashboard() {
                     </div>
 
                     <a
-                      href={`/api/orders/documents/${doc.id}/download`}
+                      href={orderApi.downloadDocumentUrl(doc.id)}
                       download
                       className="px-3 py-1.5 bg-[#F8F6F0] hover:bg-[#E7EBD9] text-[#424D32] rounded-lg font-semibold flex items-center gap-1 border border-[#E5E1D6]"
                     >

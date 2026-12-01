@@ -170,27 +170,39 @@ export default function CustomerHome() {
     activeUploadsRef.current.add(doc.id);
 
     setDocuments((prev) =>
-      prev.map((d) => (d.id === doc.id ? { ...d, status: 'uploading', progress: 5 } : d))
+      prev.map((d) => (d.id === doc.id ? { ...d, status: 'uploading', progress: 2, errorMessage: '' } : d))
     );
 
     try {
-      let res;
-      if (doc.rawFile.size > 20 * 1024 * 1024) {
-        res = await uploadApi.uploadChunked(doc.rawFile, (pct) => {
+      const res = await uploadApi.uploadSmart(doc.rawFile, {
+        onProgress: (pct) => {
           setDocuments((prev) =>
-            prev.map((d) => (d.id === doc.id ? { ...d, progress: Math.max(5, pct) } : d))
+            prev.map((d) => (d.id === doc.id ? { ...d, progress: Math.max(2, pct) } : d))
           );
-        });
-      } else {
-        res = await uploadApi.uploadDirect(doc.rawFile, (pct) => {
+        },
+        onStage: (stage) => {
           setDocuments((prev) =>
-            prev.map((d) => (d.id === doc.id ? { ...d, progress: Math.max(5, pct) } : d))
+            prev.map((d) =>
+              d.id === doc.id
+                ? {
+                    ...d,
+                    status: stage === 'processing' ? 'processing' : 'uploading',
+                    progress: stage === 'processing' ? 100 : d.progress,
+                  }
+                : d
+            )
           );
-        });
-      }
+        },
+      });
 
-      if (res.data?.success) {
-        const fileData = res.data.file;
+      const fileData = res.data?.file;
+      if (
+        res.data?.success &&
+        fileData &&
+        fileData.documentId &&
+        Number.isInteger(fileData.pageCount) &&
+        fileData.pageCount >= 1
+      ) {
         setDocuments((prev) =>
           prev.map((d) =>
             d.id === doc.id
@@ -198,17 +210,21 @@ export default function CustomerHome() {
                   ...d,
                   status: 'ready',
                   progress: 100,
+                  documentId: fileData.documentId,
                   storedFilename: fileData.storedFilename,
                   filePath: fileData.filePath,
-                  pageCount: fileData.pageCount || d.pageCount || 1,
+                  storageKey: fileData.storageKey,
+                  sha256: fileData.sha256,
+                  pageCount: fileData.pageCount,
                   isNormalized: Boolean(fileData.isNormalized),
                   mimeType: fileData.mimeType || d.mimeType,
+                  errorMessage: '',
                 }
               : d
           )
         );
       } else {
-        throw new Error(res.data?.message || 'Upload failed');
+        throw new Error(res.data?.message || 'Document processing did not return a verified page count.');
       }
     } catch (err) {
       console.error(`Upload failed for ${doc.originalName}:`, err);
@@ -219,7 +235,11 @@ export default function CustomerHome() {
                 ...d,
                 status: 'failed',
                 progress: 0,
-                errorMessage: err.response?.data?.message || err.message || 'Network error during upload',
+                pageCount: null,
+                errorMessage:
+                  err.response?.data?.message ||
+                  err.message ||
+                  'Network or processing error during upload',
               }
             : d
         )
@@ -245,20 +265,73 @@ export default function CustomerHome() {
     }
   }, [documents, startFileUpload]);
 
+  const SUPPORTED_EXTS = new Set([
+    '.pdf',
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.webp',
+    '.bmp',
+    '.tif',
+    '.tiff',
+    '.docx',
+    '.doc',
+    '.pptx',
+    '.ppt',
+    '.xlsx',
+    '.xls',
+    '.odt',
+    '.rtf',
+    '.txt',
+  ]);
+
   // Handle Local File Selection
   const handleFilesSelected = (selectedFiles) => {
     if (!selectedFiles || selectedFiles.length === 0) return;
     setUploadError('');
 
-    const newDocs = Array.from(selectedFiles).map((file, i) => {
+    const maxMb = parseInt(shopSettings.max_upload_size_mb, 10) || 1024;
+    const maxBytes = maxMb * 1024 * 1024;
+    const errors = [];
+    const validFiles = [];
+
+    for (const file of Array.from(selectedFiles)) {
+      const dotIdx = file.name.lastIndexOf('.');
+      const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : '';
+      if (!SUPPORTED_EXTS.has(ext) && !(file.type && (file.type === 'application/pdf' || file.type.startsWith('image/')))) {
+        errors.push(`"${file.name}" is an unsupported file format.`);
+        continue;
+      }
+      if (file.size <= 0) {
+        errors.push(`"${file.name}" is empty (0 bytes).`);
+        continue;
+      }
+      if (file.size > maxBytes) {
+        errors.push(`"${file.name}" exceeds the ${maxMb} MB maximum file size limit.`);
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    if (errors.length > 0) {
+      setUploadError(errors.join(' '));
+    }
+
+    if (validFiles.length === 0) {
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    const newDocs = validFiles.map((file, i) => {
       const uniqueId = `doc_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 7)}`;
       return {
         id: uniqueId,
+        documentId: null,
         rawFile: file,
         originalName: file.name,
         fileSizeBytes: file.size,
         mimeType: file.type || 'application/octet-stream',
-        pageCount: 1,
+        pageCount: null,
         status: 'queued',
         progress: 0,
         errorMessage: '',
@@ -349,71 +422,93 @@ export default function CustomerHome() {
     );
   };
 
-  // Calculate Accurate Price for a Single Document
+  // Calculate Accurate Price for a Single Document (Integer paise arithmetic matching backend)
   const calculateDocEstimatedTotal = (doc) => {
+    if (!doc || doc.status !== 'ready' || !doc.pageCount || doc.pageCount < 1) {
+      return {
+        pagesToPrint: 0,
+        logicalPages: 0,
+        billableUnits: 0,
+        copies: parseInt(doc?.printSettings?.copies, 10) || 1,
+        rate: 0,
+        baseCost: 0,
+        bindingCost: 0,
+        total: 0,
+      };
+    }
+
     const s = doc.printSettings || {};
-    const copies = parseInt(s.copies, 10) || 1;
-    let pagesToPrint = parseInt(doc.pageCount, 10) || 1;
+    const copies = Math.max(1, parseInt(s.copies, 10) || 1);
+    const pagesToPrint = parseInt(doc.pageCount, 10);
 
     const rate = getRateForDoc(s.colour, s.paperSize);
     const validRate = isNaN(rate) ? 1.0 : rate;
-    // Double-sided prints 2 pages per physical sheet: 8 pages double-sided = 4 sheets
-    const billableUnits = s.sides === 'double' ? Math.ceil(pagesToPrint / 2) : pagesToPrint;
-    const baseCost = billableUnits * copies * validRate;
+    const ratePaise = Math.round(validRate * 100);
 
-    // Binding cost
-    let bindingCost = 0;
+    // Logical printable pages vs physical sheets for duplex
+    const logicalPages = pagesToPrint * copies;
+    const sheetsPerCopy = s.sides === 'double' ? Math.ceil(pagesToPrint / 2) : pagesToPrint;
+    const billableUnits = sheetsPerCopy * copies;
+    const baseCostPaise = billableUnits * ratePaise;
+
+    let bindingCostPaise = 0;
     if (s.binding && s.binding !== 'none') {
       const bPrice = getBindingPrice(s.binding);
-      bindingCost = isNaN(bPrice) ? 0 : bPrice;
+      bindingCostPaise = Math.round((isNaN(bPrice) ? 0 : bPrice) * 100) * copies;
     }
 
-    const docTotal = (isNaN(baseCost) ? 0 : baseCost) + bindingCost;
+    const docTotalPaise = baseCostPaise + bindingCostPaise;
 
     return {
       pagesToPrint,
+      logicalPages,
       billableUnits,
       copies,
       rate: validRate,
-      baseCost: isNaN(baseCost) ? 0 : baseCost,
-      bindingCost,
-      total: isNaN(docTotal) ? 0 : docTotal,
+      baseCost: Number((baseCostPaise / 100).toFixed(2)),
+      bindingCost: Number((bindingCostPaise / 100).toFixed(2)),
+      total: Number((docTotalPaise / 100).toFixed(2)),
     };
   };
 
   // Queue Statistics
   const totalCount = documents.length;
-  const readyDocs = documents.filter((d) => d.status === 'ready');
+  const readyDocs = documents.filter((d) => d.status === 'ready' && Number.isInteger(d.pageCount) && d.pageCount >= 1);
   const readyCount = readyDocs.length;
   const uploadingCount = documents.filter((d) => d.status === 'uploading').length;
+  const processingCount = documents.filter((d) => d.status === 'processing').length;
   const queuedCount = documents.filter((d) => d.status === 'queued').length;
   const failedCount = documents.filter((d) => d.status === 'failed').length;
   const overallPercent = totalCount > 0 ? Math.round((readyCount / totalCount) * 100) : 0;
-  const isUploadInProgress = uploadingCount > 0 || queuedCount > 0;
+  const isUploadInProgress = uploadingCount > 0 || processingCount > 0 || queuedCount > 0;
 
-  const grandTotal = readyDocs.reduce((sum, doc) => {
+  const grandTotalPaise = readyDocs.reduce((sum, doc) => {
     const est = calculateDocEstimatedTotal(doc).total;
-    return sum + (isNaN(est) ? 0 : est);
+    return sum + Math.round((isNaN(est) ? 0 : est) * 100);
   }, 0);
+  const grandTotal = Number((grandTotalPaise / 100).toFixed(2));
   const totalPagesSum = readyDocs.reduce((sum, doc) => {
-    const pages = calculateDocEstimatedTotal(doc).pagesToPrint * (doc.printSettings?.copies || 1);
-    return sum + (isNaN(pages) ? 1 : pages);
+    const est = calculateDocEstimatedTotal(doc);
+    return sum + (isNaN(est.logicalPages) ? 0 : est.logicalPages);
   }, 0);
 
   // Handle Order Submit
   const handleOrderSubmit = async (e) => {
     e.preventDefault();
 
-    if (readyCount === 0) {
-      alert('Please upload and wait for at least one document to finish processing.');
+    if (failedCount > 0) {
+      alert(`Please remove or successfully retry the ${failedCount} failed document(s) before generating your token.`);
       return;
     }
 
     if (isUploadInProgress) {
-      const confirmProceed = window.confirm(
-        `Some files are still uploading (${uploadingCount + queuedCount} remaining). Do you want to submit only the ${readyCount} completed files?`
-      );
-      if (!confirmProceed) return;
+      alert('Please wait for all documents to finish uploading and counting pages before submitting.');
+      return;
+    }
+
+    if (readyCount === 0) {
+      alert('Please upload and wait for at least one document to finish processing.');
+      return;
     }
 
     setIsSubmitting(true);
@@ -423,16 +518,11 @@ export default function CustomerHome() {
         customerName: customerName.trim() || 'Walk-in Customer',
         customerPhone: 'N/A',
         customerEmail: undefined,
-        totalPages: totalPagesSum || 1,
-        totalCost: grandTotal || 1,
         documents: readyDocs.map((d) => ({
-          name: d.originalName || 'Document.pdf',
-          originalName: d.originalName || 'Document.pdf',
-          storedFilename: d.storedFilename || `doc_${Date.now()}.pdf`,
-          filePath: d.filePath || '',
-          fileSizeBytes: d.fileSizeBytes || 1024,
-          mimeType: d.mimeType || 'application/pdf',
-          pageCount: parseInt(d.pageCount, 10) || 1,
+          documentId: d.documentId,
+          name: d.originalName,
+          originalName: d.originalName,
+          storedFilename: d.storedFilename,
           printSettings: {
             ...d.printSettings,
             binding: d.printSettings?.binding || 'none',
@@ -721,7 +811,7 @@ export default function CustomerHome() {
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,image/*,application/pdf"
+                accept=".pdf,.doc,.docx,.pptx,.ppt,.xlsx,.xls,.odt,.txt,.jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,image/*,application/pdf"
                 onChange={(e) => handleFilesSelected(e.target.files)}
                 className="hidden"
               />
@@ -732,7 +822,7 @@ export default function CustomerHome() {
                 Tap to Select Files or Photos
               </h4>
               <p className="text-[11px] text-[#77786D] mt-0.5">
-                PDFs, Word Docs (.docx), and Photos (JPG, PNG). Any file size.
+                PDFs (even 500–1,000+ pages), Word/PPT Docs, and Photos (JPG, PNG). Up to {shopSettings.max_upload_size_mb || 1024} MB.
               </p>
             </div>
 
@@ -975,7 +1065,15 @@ export default function CustomerHome() {
                             <div className="text-[10px] text-[#77786D] flex items-center gap-1">
                               <span>{(doc.fileSizeBytes / (1024 * 1024)).toFixed(1)} MB</span>
                               <span>•</span>
-                              <span className="font-semibold text-[#65734A]">{doc.pageCount} page(s)</span>
+                              {doc.status === 'ready' && doc.pageCount ? (
+                                <span className="font-semibold text-[#65734A]">{doc.pageCount} page(s)</span>
+                              ) : doc.status === 'processing' ? (
+                                <span className="font-semibold text-amber-700">Counting pages...</span>
+                              ) : doc.status === 'failed' ? (
+                                <span className="font-semibold text-red-600">Failed</span>
+                              ) : (
+                                <span className="text-[#77786D]">Uploading...</span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -984,7 +1082,12 @@ export default function CustomerHome() {
                         <div className="flex items-center gap-1 flex-shrink-0">
                           {doc.status === 'uploading' && (
                             <span className="text-[9px] px-1.5 py-0.5 bg-amber-100 text-amber-800 rounded font-bold">
-                              {doc.progress || 10}%
+                              {doc.progress || 5}%
+                            </span>
+                          )}
+                          {doc.status === 'processing' && (
+                            <span className="text-[9px] px-1.5 py-0.5 bg-blue-100 text-blue-800 rounded font-bold">
+                              Processing...
                             </span>
                           )}
                           {doc.status === 'ready' && (
@@ -1152,14 +1255,28 @@ export default function CustomerHome() {
                         </div>
                       </div>
 
+                      {/* Processing / Failed Error Message Banner */}
+                      {doc.status === 'failed' && doc.errorMessage && (
+                        <div className="mb-2 p-2 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-700 font-medium">
+                          {doc.errorMessage}
+                        </div>
+                      )}
+
                       {/* Card Footer: Clear specs and item total */}
                       <div className="mt-2 pt-1.5 border-t border-[#E5E1D6] flex items-center justify-between text-[11px]">
                         <span className="text-[#77786D]">
-                          {est.pagesToPrint} pg • {isDuplex ? 'Duplex' : 'Single'} × {est.copies} cp
-                          {binding !== 'none' && ` • ${binding.replace(/_/g, ' ')}`}
+                          {doc.status === 'ready' ? (
+                            <>
+                              {est.pagesToPrint} pg × {est.copies} cp = <strong className="text-[#292B25]">{est.logicalPages} printable</strong>
+                              {isDuplex ? ` (${est.billableUnits} duplex sheets)` : ''} • ₹{est.rate}/pg
+                              {binding !== 'none' && ` + ${binding.replace(/_/g, ' ')}`}
+                            </>
+                          ) : (
+                            <span>Awaiting verified page count...</span>
+                          )}
                         </span>
                         <span className="font-extrabold text-[#65734A] text-xs">
-                          ₹{est.total.toFixed(2)}
+                          {doc.status === 'ready' ? `₹${est.total.toFixed(2)}` : '—'}
                         </span>
                       </div>
                     </motion.div>
@@ -1181,13 +1298,14 @@ export default function CustomerHome() {
                     ₹{grandTotal.toFixed(2)}
                   </div>
                   <div className="text-[11px] text-[#77786D] truncate">
-                    {totalPagesSum} printed pages • {readyCount} of {totalCount} ready
+                    {totalPagesSum} printable pages • {readyCount} of {totalCount} ready
+                    {failedCount > 0 && <span className="text-red-600 font-bold"> • {failedCount} failed</span>}
                   </div>
                 </div>
 
                 <button
                   type="submit"
-                  disabled={isSubmitting || readyCount === 0}
+                  disabled={isSubmitting || isUploadInProgress || failedCount > 0 || readyCount === 0}
                   className="min-h-[48px] px-6 sm:px-8 bg-[#65734A] hover:bg-[#292B25] active:scale-[0.99] disabled:opacity-50 text-[#F8F6F0] font-bold rounded-2xl shadow-sm transition-all flex items-center justify-center gap-2 text-xs sm:text-sm flex-shrink-0 cursor-pointer"
                 >
                   {isSubmitting ? (

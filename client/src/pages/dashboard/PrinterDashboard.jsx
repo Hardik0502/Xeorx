@@ -37,13 +37,19 @@ import { getSocket } from '../../services/socket';
 
 export default function PrinterDashboard() {
   const [printers, setPrinters] = useState([]);
+  const [agents, setAgents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [testingPrinterId, setTestingPrinterId] = useState(null);
   const [togglingPrinterId, setTogglingPrinterId] = useState(null);
   const [testResult, setTestResult] = useState(null);
 
-  // Custom Delete Printer Modal state (replaces window.confirm)
-  const [printerToDelete, setPrinterToDelete] = useState(null); // { id, name }
+  // Rename Printer Modal state
+  const [renameTarget, setRenameTarget] = useState(null); // { id, name }
+  const [renameValue, setRenameValue] = useState('');
+  const [isRenaming, setIsRenaming] = useState(false);
+
+  // Custom Delete Printer Modal state
+  const [printerToDelete, setPrinterToDelete] = useState(null);
   const [isDeletingPrinter, setIsDeletingPrinter] = useState(false);
 
   // Pairing Modal state
@@ -57,9 +63,9 @@ export default function PrinterDashboard() {
   const [wizardStep, setWizardStep] = useState(1); // 1: Connection Type, 2: Auto-Scan & Select, 3: Nickname & Capabilities
   const [connectionType, setConnectionType] = useState('auto'); // 'usb', 'wifi', 'auto'
   const [detectedPrinters, setDetectedPrinters] = useState([]);
+  const [discoveryMessage, setDiscoveryMessage] = useState('');
   const [isScanning, setIsScanning] = useState(false);
   const [selectedDiscoveredPrinter, setSelectedDiscoveredPrinter] = useState(null);
-  const [bridgeStatus, setBridgeStatus] = useState('checking'); // 'connected' | 'not_running' | 'checking'
   const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
 
   // Wi-Fi / Network Direct Setup State
@@ -86,22 +92,27 @@ export default function PrinterDashboard() {
 
   useEffect(() => {
     fetchPrinters();
-    checkLocalPrintBridge();
+    fetchAgents();
 
     const socket = getSocket();
-    const handleUpdate = () => fetchPrinters();
+    const handleUpdate = () => {
+      fetchPrinters();
+      fetchAgents();
+    };
     const handleTestResult = (data) => {
       setTestResult(data);
       setTestingPrinterId(null);
-      setTimeout(() => setTestResult(null), 5000);
+      setTimeout(() => setTestResult(null), 6000);
     };
 
     socket.on('printers:updated', handleUpdate);
+    socket.on('agents:updated', handleUpdate);
     socket.on('printer:status_change', handleUpdate);
     socket.on('printer:test_result', handleTestResult);
 
     return () => {
       socket.off('printers:updated', handleUpdate);
+      socket.off('agents:updated', handleUpdate);
       socket.off('printer:status_change', handleUpdate);
       socket.off('printer:test_result', handleTestResult);
     };
@@ -112,7 +123,7 @@ export default function PrinterDashboard() {
       setLoading(true);
       const res = await printerApi.getPrinters();
       if (res.data.success) {
-        setPrinters(res.data.printers);
+        setPrinters(res.data.printers || []);
       }
     } catch (err) {
       console.error('Fetch Printers Error:', err);
@@ -121,41 +132,53 @@ export default function PrinterDashboard() {
     }
   };
 
-  // Test local QZ Tray or Print Bridge connection
-  const checkLocalPrintBridge = () => {
-    setBridgeStatus('checking');
+  const fetchAgents = async () => {
     try {
-      const ws = new WebSocket('ws://localhost:8182');
-      const timeout = setTimeout(() => {
-        try { ws.close(); } catch (e) {}
-        setBridgeStatus('not_running');
-      }, 1500);
-
-      ws.onopen = () => {
-        clearTimeout(timeout);
-        setBridgeStatus('connected');
-        try { ws.close(); } catch (e) {}
-      };
-      ws.onerror = () => {
-        clearTimeout(timeout);
-        setBridgeStatus('not_running');
-      };
-    } catch (e) {
-      setBridgeStatus('not_running');
+      const res = await printerApi.getAgents();
+      if (res.data.success) {
+        setAgents(res.data.agents || []);
+      }
+    } catch (err) {
+      console.warn('Could not fetch paired PCs:', err);
     }
   };
 
-  // Auto-scan system printers using genuine hardware discovery
+  const handleRevokeAgent = async (agent) => {
+    try {
+      await printerApi.revokeAgent(agent.id);
+      fetchAgents();
+      fetchPrinters();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to revoke PC access.');
+    }
+  };
+
+  const handleRenameSubmit = async (e) => {
+    e.preventDefault();
+    if (!renameTarget || !renameValue.trim()) return;
+    setIsRenaming(true);
+    try {
+      await printerApi.updatePrinter(renameTarget.id, { name: renameValue.trim() });
+      setRenameTarget(null);
+      fetchPrinters();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to rename printer.');
+    } finally {
+      setIsRenaming(false);
+    }
+  };
+
+  // Auto-scan system printers using genuine hardware discovery from paired Windows Agent
   const handleAutoScanPrinters = async (specificType = null) => {
     setIsScanning(true);
-    checkLocalPrintBridge();
+    setDiscoveryMessage('');
+    fetchAgents();
     const typeToScan = specificType || connectionType;
     try {
       const res = await printerApi.getSystemPrinters({ type: typeToScan });
       if (res.data?.success && Array.isArray(res.data.printers)) {
         let validPrinters = res.data.printers;
         if (typeToScan === 'wifi') {
-          // Strictly show only printers with network / Wi-Fi connectivity
           validPrinters = validPrinters.filter(
             (p) =>
               p.suggestedType === 'network' ||
@@ -167,7 +190,6 @@ export default function PrinterDashboard() {
                   p.portName.toUpperCase().startsWith('TCP')))
           );
         } else if (typeToScan === 'usb') {
-          // Strictly show only USB / local cable printers
           validPrinters = validPrinters.filter(
             (p) =>
               p.suggestedType === 'usb' ||
@@ -178,13 +200,15 @@ export default function PrinterDashboard() {
           );
         }
         setDetectedPrinters(validPrinters);
+        if (res.data.message) setDiscoveryMessage(res.data.message);
       } else {
         setDetectedPrinters([]);
+        if (res.data?.message) setDiscoveryMessage(res.data.message);
       }
     } catch (err) {
       console.error('Scan error:', err);
-      // Do not inject fake or mock printers
       setDetectedPrinters([]);
+      setDiscoveryMessage(err.response?.data?.message || 'Could not query connected Windows printers.');
     } finally {
       setIsScanning(false);
     }
@@ -223,6 +247,9 @@ export default function PrinterDashboard() {
       name: printer.name,
       model: printer.driverName || 'Standard Office Printer',
       windowsPrinterName: printer.name,
+      driverName: printer.driverName || '',
+      portName: printer.portName || '',
+      agentId: printer.agentId || null,
       connectionType: printer.suggestedType || connectionType,
     }));
     setWizardStep(3);
@@ -377,6 +404,9 @@ export default function PrinterDashboard() {
         name: newPrinterForm.name.trim() || newPrinterForm.windowsPrinterName,
         model: newPrinterForm.model.trim() || 'Standard Printer',
         windowsPrinterName: newPrinterForm.windowsPrinterName.trim(),
+        driverName: newPrinterForm.driverName || undefined,
+        portName: newPrinterForm.portName || undefined,
+        agentId: newPrinterForm.agentId || undefined,
         connectionType: newPrinterForm.connectionType || 'usb',
         ppmSpeed: parseInt(newPrinterForm.ppmSpeed, 10) || 25,
         isDefault: newPrinterForm.isDefault,
@@ -472,6 +502,84 @@ export default function PrinterDashboard() {
           <button onClick={() => setTestResult(null)} className="text-xs font-bold">✕</button>
         </motion.div>
       )}
+
+      {/* Connected Windows Shop PCs (Agents) Section */}
+      <div className="bg-white rounded-2xl border border-[#E5E1D6] p-4 sm:p-5 shadow-2xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Computer className="w-4 h-4 text-[#65734A]" />
+            <h2 className="text-sm font-bold text-[#424D32]">
+              Shop Windows PC Agents ({agents.filter((a) => !a.isRevoked).length})
+            </h2>
+          </div>
+          <span className="text-[11px] text-[#77786D]">
+            {agents.some((a) => a.isActive && !a.isRevoked)
+              ? '🟢 Windows Print Spooler Agent Online'
+              : '🟠 No Windows Agent Online — Click "Pair Windows Agent" or start the agent on your shop PC'}
+          </span>
+        </div>
+
+        {agents.filter((a) => !a.isRevoked).length === 0 ? (
+          <div className="p-3 bg-[#F8F6F0] rounded-xl border border-[#E5E1D6] text-xs text-[#77786D] flex items-center justify-between gap-3">
+            <span>No Windows shop PC paired yet. Pair Yash Xerox&apos;s PC to discover real USB &amp; Wi-Fi printers.</span>
+            <button
+              type="button"
+              onClick={handleGeneratePairing}
+              className="px-3 py-1.5 bg-[#65734A] text-white rounded-lg font-bold text-[11px] flex-shrink-0"
+            >
+              Pair PC Now
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {agents
+              .filter((a) => !a.isRevoked)
+              .map((ag) => (
+                <div
+                  key={ag.id}
+                  className={`p-3 rounded-xl border flex items-center justify-between gap-3 text-xs ${
+                    ag.isActive ? 'bg-[#F8F6F0] border-[#65734A]/40' : 'bg-amber-50/40 border-amber-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                          ag.isActive ? 'bg-green-600 animate-pulse' : 'bg-amber-500'
+                        }`}
+                      />
+                      <span className="font-bold text-[#424D32] truncate">{ag.machineName}</span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          ag.isActive ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {ag.isActive ? 'Online' : 'Offline'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#77786D] mt-0.5 truncate">
+                      {ag.installedPrinters?.length || 0} Windows printer(s) detected
+                      {ag.lastHeartbeatAt
+                        ? ` • Last seen ${new Date(ag.lastHeartbeatAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRevokeAgent(ag)}
+                    className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-[11px] font-bold flex-shrink-0"
+                    title="Immediately revoke this Windows PC's access"
+                  >
+                    Revoke PC
+                  </button>
+                </div>
+              ))}
+          </div>
+        )}
+      </div>
 
       {/* Printers Fleet Grid */}
       <div>
@@ -595,9 +703,15 @@ export default function PrinterDashboard() {
                       <div className="flex items-center justify-between text-[#77786D]">
                         <span>Status:</span>
                         <span className={`font-bold ${isOnline ? 'text-[#424D32]' : 'text-amber-700'}`}>
-                          {isOnline ? (isBusy ? 'Printing / Busy' : 'Ready / Idle') : 'Paused (No auto-routing)'}
+                          {isOnline ? (isBusy ? 'Printing / Busy' : 'Ready / Idle') : 'Offline / Disconnected'}
                         </span>
                       </div>
+
+                      {printer.last_error && (
+                        <div className="p-2 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-700 font-medium">
+                          {printer.last_error}
+                        </div>
+                      )}
 
                       {/* Smart Routing & Supported Sizes */}
                       <div className="pt-2 border-t border-[#E5E1D6] space-y-1.5">
@@ -683,6 +797,18 @@ export default function PrinterDashboard() {
                         Set Default
                       </button>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameTarget({ id: printer.id, name: printer.name });
+                        setRenameValue(printer.name);
+                      }}
+                      className="py-1.5 px-2.5 border border-[#E5E1D6] hover:bg-[#F8F6F0] text-[#424D32] rounded-xl text-xs font-medium"
+                      title="Rename printer"
+                    >
+                      Rename
+                    </button>
 
                     <button
                       type="button"
@@ -939,32 +1065,42 @@ export default function PrinterDashboard() {
                   </div>
                 )}
 
-                {/* Bridge Status Pill & QZ Helper */}
-                <div className="p-3 bg-[#F8F6F0] border border-[#E5E1D6] rounded-2xl flex items-center justify-between">
+                {/* Windows Printer Agent Status Pill */}
+                <div className="p-3 bg-[#F8F6F0] border border-[#E5E1D6] rounded-2xl flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-bold text-[#424D32]">Print Bridge Status:</span>
+                    <span className="font-bold text-[#424D32]">Shop PC Agent:</span>
                     <span
                       className={`px-2 py-0.5 rounded-full font-bold text-[10px] flex items-center gap-1 ${
-                        bridgeStatus === 'connected'
+                        agents.some((a) => a.isActive && !a.isRevoked)
                           ? 'bg-green-100 text-green-800'
                           : 'bg-amber-100 text-amber-800'
                       }`}
                     >
-                      <span className={`w-1.5 h-1.5 rounded-full ${bridgeStatus === 'connected' ? 'bg-green-600' : 'bg-amber-600'}`} />
-                      {bridgeStatus === 'connected' ? 'Bridge Connected' : 'Windows Spooler Active'}
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          agents.some((a) => a.isActive && !a.isRevoked) ? 'bg-green-600' : 'bg-amber-600'
+                        }`}
+                      />
+                      {agents.some((a) => a.isActive && !a.isRevoked) ? 'Agent Online' : 'Agent Offline'}
                     </span>
                   </div>
 
-                  <a
-                    href="https://qz.io/download/"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-[11px] text-[#65734A] font-bold hover:underline flex items-center gap-1"
-                  >
-                    <span>Download QZ Tray</span>
-                    <Download className="w-3.5 h-3.5" />
-                  </a>
+                  {!agents.some((a) => a.isActive && !a.isRevoked) && (
+                    <button
+                      type="button"
+                      onClick={handleGeneratePairing}
+                      className="text-[11px] text-[#65734A] font-bold hover:underline"
+                    >
+                      Pair Windows PC →
+                    </button>
+                  )}
                 </div>
+
+                {discoveryMessage && (
+                  <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-[11px] font-medium">
+                    {discoveryMessage}
+                  </div>
+                )}
 
                 {/* List Header and Scan Button */}
                 {!(connectionType === 'wifi' && wifiMode === 'manual') && (
@@ -1287,6 +1423,43 @@ export default function PrinterDashboard() {
             >
               Done
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* RENAME PRINTER MODAL */}
+      {renameTarget && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 border border-[#E5E1D6] shadow-2xl space-y-4">
+            <h3 className="font-bold text-base text-[#424D32] font-serif-accent">
+              Rename Printer
+            </h3>
+            <form onSubmit={handleRenameSubmit} className="space-y-3">
+              <input
+                type="text"
+                required
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                placeholder="Enter friendly printer nickname..."
+                className="w-full p-2.5 bg-[#F8F6F0] border border-[#E5E1D6] rounded-xl text-xs font-semibold text-[#424D32]"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRenameTarget(null)}
+                  className="flex-1 py-2 border border-[#E5E1D6] rounded-xl text-xs font-bold text-[#424D32]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isRenaming || !renameValue.trim()}
+                  className="flex-1 py-2 bg-[#65734A] text-white rounded-xl text-xs font-bold"
+                >
+                  {isRenaming ? 'Saving...' : 'Save Name'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

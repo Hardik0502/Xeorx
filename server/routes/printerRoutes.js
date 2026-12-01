@@ -3,11 +3,13 @@ const router = express.Router();
 const printerController = require('../controllers/printerController');
 const { requireOwnerAuth } = require('../middleware/auth');
 
-// Agent Pairing Claim (Public with pairing code)
+// Agent Pairing Claim (Public with single-use expiring pairing code)
 router.post('/pairing/claim', printerController.claimPairing);
 
 // Owner Protected Routes
 router.get('/', requireOwnerAuth, printerController.getPrinters);
+router.get('/agents', requireOwnerAuth, printerController.getAgents);
+router.post('/agents/:id/revoke', requireOwnerAuth, printerController.revokeAgent);
 router.get('/system-printers', requireOwnerAuth, printerController.getSystemPrinters);
 router.post('/test-network', requireOwnerAuth, printerController.testNetworkPrinter);
 router.post('/', requireOwnerAuth, printerController.addPrinter);

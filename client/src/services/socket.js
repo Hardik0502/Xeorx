@@ -10,15 +10,16 @@ export function getSocketUrl() {
     }
   }
   const socketEnv = import.meta.env.VITE_SOCKET_URL;
-  if (socketEnv && socketEnv.trim()) return socketEnv.trim();
+  if (socketEnv && socketEnv.trim()) return socketEnv.trim().replace(/\/+$/, '');
   const apiEnv = import.meta.env.VITE_API_URL;
   if (apiEnv && apiEnv.trim()) return apiEnv.trim().replace(/\/api\/?$/, '');
   return '/';
 }
 
-class FallbackSocket {
+class UnconfiguredSocket {
   constructor() {
     this.connected = false;
+    this.isFallback = true;
     this.listeners = {};
   }
   on(event, fn) {
@@ -48,7 +49,10 @@ export function getSocket() {
       (!socketEndpoint || socketEndpoint === '/' || socketEndpoint === window.location.origin);
 
     if (isVercelWithoutExternalSocket) {
-      socket = new FallbackSocket();
+      console.warn(
+        'Socket.IO disabled on Vercel host because VITE_SOCKET_URL / VITE_API_URL is not configured.'
+      );
+      socket = new UnconfiguredSocket();
       return socket;
     }
 
@@ -57,39 +61,57 @@ export function getSocket() {
       autoConnect: true,
       reconnection: true,
       reconnectionDelay: 1000,
-      reconnectionAttempts: 10,
+      reconnectionDelayMax: 10000,
+      reconnectionAttempts: Infinity,
+      withCredentials: true,
     });
 
     socket.on('connect', () => {
-      console.log('⚡ Connected to Yash Xerox Socket Server');
+      console.log('Connected to Yash Xerox Socket Server');
     });
 
     socket.on('disconnect', (reason) => {
-      console.log('🔌 Disconnected from Socket Server:', reason);
+      console.log('Disconnected from Socket Server:', reason);
     });
   }
 
   return socket;
 }
 
+const joinedRooms = {
+  owner: false,
+  trackingTokens: new Set(),
+};
+
+let reconnectHooked = false;
+function ensureReconnectRoomSync(s) {
+  if (reconnectHooked || s.isFallback) return;
+  reconnectHooked = true;
+  s.on('connect', () => {
+    if (joinedRooms.owner) {
+      s.emit('join:owner');
+    }
+    for (const tk of joinedRooms.trackingTokens) {
+      s.emit('join:order', { trackingToken: tk });
+    }
+  });
+}
+
 export function joinOrderTracking(trackingToken) {
+  if (!trackingToken) return;
+  joinedRooms.trackingTokens.add(trackingToken);
   const s = getSocket();
+  ensureReconnectRoomSync(s);
   if (s.connected) {
     s.emit('join:order', { trackingToken });
-  } else {
-    s.once('connect', () => {
-      s.emit('join:order', { trackingToken });
-    });
   }
 }
 
 export function joinOwnerMonitoring() {
+  joinedRooms.owner = true;
   const s = getSocket();
+  ensureReconnectRoomSync(s);
   if (s.connected) {
     s.emit('join:owner');
-  } else {
-    s.once('connect', () => {
-      s.emit('join:owner');
-    });
   }
 }

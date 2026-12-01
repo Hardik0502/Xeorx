@@ -1,5 +1,6 @@
 const readline = require('readline');
 const axios = require('axios');
+const os = require('os');
 const { loadConfig, saveConfig } = require('./config');
 
 const rl = readline.createInterface({
@@ -7,47 +8,56 @@ const rl = readline.createInterface({
   output: process.stdout,
 });
 
+function ask(question) {
+  return new Promise((resolve) => rl.question(question, resolve));
+}
+
 async function main() {
   const config = loadConfig();
   console.log('\n======================================================');
-  console.log('   🖨️  YASH XEROX WINDOWS PRINTER AGENT PAIRING');
+  console.log('   YASH XEROX WINDOWS PRINTER AGENT PAIRING');
   console.log('======================================================');
-  console.log(`Cloud Server: ${config.serverUrl}`);
-  console.log(`Machine Name: ${config.machineName}\n`);
+  console.log(`Current Backend URL: ${config.serverUrl}`);
+  console.log(`Machine Name:        ${config.machineName}\n`);
 
-  rl.question('👉 Enter the 8-character pairing code from your Dashboard: ', async (code) => {
-    rl.close();
-    const cleanCode = (code || '').trim().toUpperCase();
+  const serverOverride = (await ask(`Backend Server URL (Press Enter to keep ${config.serverUrl}): `)).trim();
+  const targetServerUrl = (serverOverride || config.serverUrl).replace(/\/+$/, '');
+  const code = (await ask('Enter the 8-character pairing code from your Dashboard: ')).trim().toUpperCase();
+  rl.close();
 
-    if (!cleanCode) {
-      console.error('❌ Error: Pairing code cannot be empty.');
-      process.exit(1);
-    }
+  if (!code) {
+    console.error('Error: Pairing code cannot be empty.');
+    process.exit(1);
+  }
 
-    try {
-      console.log(`\n⏳ Claiming pairing code ${cleanCode}...`);
-      const res = await axios.post(`${config.serverUrl}/api/printers/pairing/claim`, {
-        pairingCode: cleanCode,
-        machineName: config.machineName,
+  try {
+    console.log(`\nClaiming pairing code ${code} from ${targetServerUrl}...`);
+    const res = await axios.post(`${targetServerUrl}/api/printers/pairing/claim`, {
+      pairingCode: code,
+      machineName: config.machineName,
+      osInfo: `${os.platform()} ${os.release()} (${os.arch()})`,
+      agentVersion: '1.1.0',
+    });
+
+    if (res.data.success) {
+      saveConfig({
+        serverUrl: targetServerUrl,
+        pairingToken: res.data.pairingToken,
+        agentId: res.data.agentId,
       });
 
-      if (res.data.success) {
-        saveConfig({
-          pairingToken: res.data.pairingToken,
-          agentId: res.data.agentId,
-        });
-
-        console.log('🎉 PAIRING SUCCESSFUL!');
-        console.log(`Device Token stored in .agent-config.json`);
-        console.log('Now start the printer agent by running:');
-        console.log('  npm start\n');
-      } else {
-        console.error('❌ Pairing failed:', res.data.message);
-      }
-    } catch (err) {
-      console.error('❌ Connection or pairing error:', err.response?.data?.message || err.message);
+      console.log('\nPAIRING SUCCESSFUL!');
+      console.log('Device token stored securely in .agent-config.json');
+      console.log('Start the agent now with: npm start');
+      console.log('Or register automatic Windows startup with: powershell -ExecutionPolicy Bypass -File install-autostart.ps1\n');
+    } else {
+      console.error('Pairing failed:', res.data.message);
+      process.exit(1);
     }
-  });
+  } catch (err) {
+    console.error('Connection or pairing error:', err.response?.data?.message || err.message);
+    process.exit(1);
+  }
 }
 
 main();

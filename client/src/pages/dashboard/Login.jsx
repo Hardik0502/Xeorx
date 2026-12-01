@@ -48,9 +48,15 @@ export default function Login() {
       await login(email, password);
       navigate('/yashxerox-dashboard');
     } catch (err) {
-      if (err.response?.status === 405 || err.message?.includes('405')) {
+      if (
+        err.response?.status === 405 ||
+        err.response?.status === 503 ||
+        err.response?.data?.code === 'PERSISTENT_BACKEND_REQUIRED' ||
+        err.message?.includes('405')
+      ) {
         setError(
-          'Backend API not connected (HTTP 405). This website is hosted on Vercel. Please specify your shop backend URL below to connect.'
+          err.response?.data?.message ||
+            'Persistent backend API not connected. Please set VITE_API_URL in Vercel or specify your shop backend URL below.'
         );
         setShowBackendConfig(true);
       } else if (err.code === 'ERR_NETWORK' || !err.response) {

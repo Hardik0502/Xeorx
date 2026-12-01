@@ -1,74 +1,73 @@
 const path = require('path');
 const fs = require('fs');
-const { exec } = require('child_process');
 const { runPowerShell } = require('../discovery/printerDiscovery');
+const { checkPrinterHealth } = require('../monitoring/spoolerMonitor');
 
 let ptp = null;
 try {
   ptp = require('pdf-to-printer');
 } catch (e) {
-  // Ignored, will use native PowerShell
+  ptp = null;
 }
 
 /**
- * Sends a PDF file directly to the specified Windows printer driver.
+ * Sends a print-ready PDF file directly to the specified Windows printer driver.
+ * Never reports fake success when the printer is missing, offline, or spooling fails.
  */
 async function printDocument(filePath, printerName, settings = {}) {
   const absolutePath = path.resolve(filePath);
   if (!fs.existsSync(absolutePath)) {
-    throw new Error(`File to print does not exist: ${absolutePath}`);
+    throw new Error(`Print file does not exist: ${absolutePath}`);
   }
 
-  const copies = parseInt(settings.copies, 10) || 1;
+  const stat = fs.statSync(absolutePath);
+  if (stat.size <= 0) {
+    throw new Error('Downloaded print file is empty (0 bytes).');
+  }
+
+  if (!printerName) {
+    throw new Error('Target Windows printer name is missing.');
+  }
+
+  // Verify real hardware/driver health before sending to spooler
+  const health = await checkPrinterHealth(printerName);
+  if (!health.installed) {
+    throw new Error(health.errorMessage || `Printer "${printerName}" is not installed on this Windows PC.`);
+  }
+  if (!health.online) {
+    throw new Error(health.errorMessage || `Printer "${printerName}" is currently offline or in an error state.`);
+  }
+
+  const copies = Math.max(1, parseInt(settings.copies, 10) || 1);
   const pages = settings.pageSelection && settings.pageSelection !== 'all' ? settings.pageSelection : undefined;
   const paperSize = settings.paperSize || 'A4';
 
-  console.log(`[Spooler] Submitting to "${printerName}": ${path.basename(filePath)} (Copies: ${copies}, Pages: ${pages || 'All'}, Size: ${paperSize})`);
+  console.log(
+    `[Spooler] Submitting to "${printerName}": ${path.basename(filePath)} (Copies: ${copies}, Pages: ${pages || 'All'}, Size: ${paperSize})`
+  );
 
-  // Method 1: Try pdf-to-printer if available
+  // Method 1: Primary PDF Spooling via pdf-to-printer (SumatraPDF engine)
   if (ptp && typeof ptp.print === 'function') {
-    try {
-      const ptpOptions = {
-        printer: printerName,
-        copies,
-      };
-      if (pages) ptpOptions.pages = pages;
-      if (paperSize) ptpOptions.paperSize = paperSize;
+    const ptpOptions = {
+      printer: printerName,
+      copies,
+    };
+    if (pages) ptpOptions.pages = pages;
+    if (paperSize) ptpOptions.paperSize = paperSize;
 
-      await ptp.print(absolutePath, ptpOptions);
-      console.log(`[Spooler] Successfully spooled via pdf-to-printer.`);
-      return { success: true, method: 'pdf-to-printer' };
-    } catch (ptpErr) {
-      console.warn(`[Spooler] pdf-to-printer failed, trying native Windows PrintTo:`, ptpErr.message);
-    }
+    await ptp.print(absolutePath, ptpOptions);
+    console.log(`[Spooler] Accepted by Windows Print Spooler via pdf-to-printer.`);
+    return { success: true, method: 'pdf-to-printer' };
   }
 
   // Method 2: Native Windows PowerShell PrintTo
-  return new Promise((resolve, reject) => {
-    const escapedFile = absolutePath.replace(/"/g, '`"');
-    const escapedPrinter = printerName.replace(/"/g, '`"');
+  const escapedFile = absolutePath.replace(/'/g, "''");
+  const escapedPrinter = printerName.replace(/'/g, "''");
+  const cmd = `Start-Process -FilePath '${escapedFile}' -Verb PrintTo -ArgumentList '${escapedPrinter}' -PassThru | Select-Object -ExpandProperty Id`;
 
-    // Run PrintTo verb via PowerShell
-    const cmd = `Start-Process -FilePath "${escapedFile}" -Verb PrintTo -ArgumentList "${escapedPrinter}" -PassThru | Select-Object -ExpandProperty Id`;
-
-    runPowerShell(cmd)
-      .then((res) => {
-        console.log(`[Spooler] Successfully dispatched via Windows PrintTo cmdlet.`);
-        resolve({ success: true, method: 'powershell-printto', processId: res });
-      })
-      .catch((psErr) => {
-        // Method 3: rundll32 printui.dll
-        console.warn(`[Spooler] PrintTo failed, trying printui fallback:`, psErr.message);
-        const fallbackCmd = `rundll32.exe printui.dll,PrintUIEntry /k /n "${printerName}"`;
-        exec(fallbackCmd, (fbErr) => {
-          if (fbErr) {
-            reject(new Error(`Failed to print document: ${psErr.message}`));
-          } else {
-            resolve({ success: true, method: 'printui' });
-          }
-        });
-      });
-  });
+  const processId = await runPowerShell(cmd, 30000);
+  console.log(`[Spooler] Dispatched via Windows PrintTo.`);
+  return { success: true, method: 'powershell-printto', processId };
 }
 
 module.exports = {
