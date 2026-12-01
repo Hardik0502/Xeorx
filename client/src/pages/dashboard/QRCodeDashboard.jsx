@@ -12,12 +12,23 @@ import {
   Sparkles,
   Info,
 } from 'lucide-react';
-import { qrApi, serviceApi } from '../../services/api';
+import { qrApi, serviceApi, getCustomApiUrl } from '../../services/api';
 import { getSocket } from '../../services/socket';
 
 export default function QRCodeDashboard() {
+  const computeDefaultQrUrl = () => {
+    if (typeof window === 'undefined') return 'https://xerox-lovat.vercel.app/';
+    const origin = window.location.origin;
+    const customApi = localStorage.getItem('yx_api_url');
+    const hasEnvApi = Boolean(import.meta.env.VITE_API_URL && import.meta.env.VITE_API_URL.trim());
+    if (!hasEnvApi && customApi && customApi.trim()) {
+      return `${origin}/?backend=${encodeURIComponent(customApi.trim().replace(/\/+$/, ''))}`;
+    }
+    return origin;
+  };
+
   const [qrSettings, setQrSettings] = useState({
-    qr_destination_url: typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5173/',
+    qr_destination_url: computeDefaultQrUrl(),
     label: 'Permanent Counter QR Code',
   });
   const [networkFrontendUrl, setNetworkFrontendUrl] = useState('');
@@ -57,7 +68,14 @@ export default function QRCodeDashboard() {
       ]);
       if (qrRes.status === 'fulfilled' && qrRes.value?.data?.success) {
         const qrData = qrRes.value.data.qr || qrRes.value.data.qrSettings || {};
-        const destUrl = qrData.qr_destination_url || window.location.origin;
+        let destUrl = qrData.qr_destination_url || window.location.origin;
+        // If running Vercel without VITE_API_URL, append active custom backend so customer phones auto-connect when scanning QR
+        const customApi = getCustomApiUrl();
+        const hasEnvApi = Boolean(import.meta.env.VITE_API_URL && import.meta.env.VITE_API_URL.trim());
+        if (!hasEnvApi && customApi && destUrl.includes('vercel.app') && !destUrl.includes('backend=')) {
+          const sep = destUrl.includes('?') ? '&' : '?';
+          destUrl = `${destUrl}${sep}backend=${encodeURIComponent(customApi.replace(/\/+$/, ''))}`;
+        }
         setQrSettings({
           ...qrData,
           qr_destination_url: destUrl,

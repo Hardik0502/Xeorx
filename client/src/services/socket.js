@@ -1,8 +1,10 @@
 import { io } from 'socket.io-client';
+import { syncBackendFromUrl } from './api';
 
 let socket = null;
 
 export function getSocketUrl() {
+  syncBackendFromUrl();
   if (typeof window !== 'undefined') {
     const custom = localStorage.getItem('yx_api_url');
     if (custom && custom.trim()) {

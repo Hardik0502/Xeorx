@@ -19,24 +19,66 @@ export default function Login() {
   const [showBackendConfig, setShowBackendConfig] = useState(false);
   const [backendUrlInput, setBackendUrlInput] = useState(getCustomApiUrl());
   const [backendSavedSuccess, setBackendSavedSuccess] = useState(false);
+  const [backendTestError, setBackendTestError] = useState('');
+  const [isTestingBackend, setIsTestingBackend] = useState(false);
 
   useEffect(() => {
     serviceApi.getSettings().then((res) => {
       if (res.data?.success && res.data.settings?.shop_name) {
         setShopName(res.data.settings.shop_name);
       }
-    }).catch(() => {});
+    }).catch((err) => {
+      if (
+        err?.response?.status === 503 ||
+        err?.response?.data?.code === 'PERSISTENT_BACKEND_REQUIRED'
+      ) {
+        setShowBackendConfig(true);
+      }
+    });
   }, []);
 
-  const handleSaveBackendUrl = (e) => {
+  const handleSaveBackendUrl = async (e, overrideUrl = null) => {
     if (e) e.preventDefault();
-    setCustomApiUrl(backendUrlInput);
-    setBackendSavedSuccess(true);
-    setError('');
-    setTimeout(() => {
-      setBackendSavedSuccess(false);
+    const targetRaw = (overrideUrl !== null ? overrideUrl : backendUrlInput).trim().replace(/\/+$/, '');
+    setBackendTestError('');
+
+    if (!targetRaw) {
+      setCustomApiUrl('');
       window.location.reload();
-    }, 800);
+      return;
+    }
+
+    if (!/^https?:\/\//i.test(targetRaw)) {
+      setBackendTestError('URL must start with https:// (e.g. https://xxxx.trycloudflare.com or https://your-app.onrender.com) or http://localhost:5000');
+      return;
+    }
+
+    const healthUrl = targetRaw.endsWith('/api') ? `${targetRaw}/health` : `${targetRaw}/api/health`;
+    setIsTestingBackend(true);
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(healthUrl, { signal: controller.signal });
+      clearTimeout(timer);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.status !== 'ok') {
+        throw new Error(data?.message || `Backend responded with HTTP ${res.status}`);
+      }
+      setBackendUrlInput(targetRaw);
+      setCustomApiUrl(targetRaw);
+      setBackendSavedSuccess(true);
+      setError('');
+      setTimeout(() => {
+        setBackendSavedSuccess(false);
+        window.location.reload();
+      }, 600);
+    } catch (err) {
+      setBackendTestError(
+        `Cannot connect to ${healthUrl}. Make sure START_SHOP_BACKEND.bat (or npm run start:shop) is running on your PC, or your Render backend is online.`
+      );
+    } finally {
+      setIsTestingBackend(false);
+    }
   };
 
   const handleSubmit = async (e) => {
@@ -172,28 +214,43 @@ export default function Login() {
                   Shop Backend Server URL:
                 </div>
                 <p className="text-[10px] text-[#77786D] leading-relaxed">
-                  Enter your shop's backend URL (e.g. Cloudflare Tunnel, Render, or local network IP).
+                  Paste your live backend URL here: either your <strong className="text-[#424D32]">Render URL</strong> (e.g. <code className="bg-white px-1 rounded">https://yash-xerox-backend.onrender.com</code>), your <strong className="text-[#424D32]">Cloudflare Tunnel URL</strong> from <code className="bg-white px-1 rounded">START_SHOP_BACKEND.bat</code>, or <code className="bg-white px-1 rounded">http://localhost:5000</code> on this same PC.
                 </p>
                 <div className="flex gap-2">
                   <input
                     type="url"
                     value={backendUrlInput}
                     onChange={(e) => setBackendUrlInput(e.target.value)}
-                    placeholder="https://your-tunnel.trycloudflare.com or http://localhost:5000"
+                    placeholder="https://xxxx.trycloudflare.com or http://localhost:5000"
                     className="flex-1 px-2.5 py-1.5 bg-white border border-[#E5E1D6] rounded-xl text-xs text-[#424D32] focus:outline-none focus:ring-1 focus:ring-[#65734A]"
                   />
                   <button
                     type="button"
+                    disabled={isTestingBackend}
                     onClick={handleSaveBackendUrl}
-                    className="px-3 py-1.5 bg-[#65734A] hover:bg-[#424D32] text-white text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1"
+                    className="px-3 py-1.5 bg-[#65734A] hover:bg-[#424D32] disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1"
                   >
-                    {backendSavedSuccess ? <CheckCircle2 className="w-3.5 h-3.5" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                    <span>{backendSavedSuccess ? 'Saved' : 'Connect'}</span>
+                    {backendSavedSuccess ? <CheckCircle2 className="w-3.5 h-3.5" /> : <RefreshCw className={`w-3.5 h-3.5 ${isTestingBackend ? 'animate-spin' : ''}`} />}
+                    <span>{isTestingBackend ? 'Testing...' : backendSavedSuccess ? 'Connected' : 'Connect'}</span>
                   </button>
                 </div>
-                <div className="text-[9px] text-[#77786D]">
-                  Current active API: <code className="font-mono bg-white px-1 py-0.5 rounded border border-[#E5E1D6]">{getApiBaseUrl()}</code>
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveBackendUrl(null, 'http://localhost:5000')}
+                    className="text-[10px] font-bold text-[#65734A] hover:underline cursor-pointer"
+                  >
+                    Use Localhost (http://localhost:5000) →
+                  </button>
+                  <div className="text-[9px] text-[#77786D]">
+                    Active API: <code className="font-mono bg-white px-1 py-0.5 rounded border border-[#E5E1D6]">{getApiBaseUrl()}</code>
+                  </div>
                 </div>
+                {backendTestError && (
+                  <div className="p-2 bg-red-50 border border-red-200 text-red-700 text-[10px] rounded-xl leading-relaxed">
+                    {backendTestError}
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -1,9 +1,32 @@
 import axios from 'axios';
 
+// Automatically capture ?backend=https://... from QR code URLs so mobile phones connect seamlessly
+export function syncBackendFromUrl() {
+  if (typeof window === 'undefined') return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const paramUrl = params.get('backend') || params.get('api');
+    if (paramUrl) {
+      const cleaned = paramUrl.trim().replace(/\/+$/, '');
+      if (cleaned === 'reset' || cleaned === 'clear') {
+        localStorage.removeItem('yx_api_url');
+      } else if (
+        /^https:\/\/[a-z0-9.-]+/i.test(cleaned) ||
+        /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)/i.test(cleaned)
+      ) {
+        localStorage.setItem('yx_api_url', cleaned);
+      }
+    }
+  } catch (e) {}
+}
+
+syncBackendFromUrl();
+
 // Dynamic API Base URL Resolution:
 // Always resolves to VITE_API_URL in production so customers on mobile phones
 // automatically connect to the persistent cloud backend without localStorage config.
 export function getApiBaseUrl() {
+  syncBackendFromUrl();
   if (typeof window !== 'undefined') {
     const custom = localStorage.getItem('yx_api_url');
     if (custom && custom.trim()) {

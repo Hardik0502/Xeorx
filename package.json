@@ -10,6 +10,7 @@
     "start:server": "npm --prefix server start",
     "start:client": "npm --prefix client run dev",
     "start:agent": "npm --prefix printer-agent start",
+    "start:shop": "powershell -NoProfile -ExecutionPolicy Bypass -File start-shop-cloud.ps1",
     "pair:agent": "npm --prefix printer-agent run pair",
     "test:print": "npm --prefix printer-agent run test-print",
     "setup": "npm install && npm --prefix server install && npm --prefix client install && npm --prefix printer-agent install",
