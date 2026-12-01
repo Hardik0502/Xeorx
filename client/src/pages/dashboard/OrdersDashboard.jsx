@@ -307,13 +307,14 @@ export default function OrdersDashboard() {
     socket.on('printer:error', handlePrinterError);
     socket.on('printers:updated', handlePrintersUpdated);
 
-    // Fallback polling ONLY when Socket.IO is disconnected
+    // Fallback polling when Socket.IO is disconnected or running in serverless mode
     const intervalId = setInterval(() => {
-      if (!socket.connected) {
+      if (!socket.connected || socket.isFallback) {
         fetchOrders();
         fetchFailedJobs();
+        fetchPrinters();
       }
-    }, 5000);
+    }, 3000);
 
     return () => {
       clearInterval(intervalId);

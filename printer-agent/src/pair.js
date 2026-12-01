@@ -17,11 +17,13 @@ async function main() {
   console.log('\n======================================================');
   console.log('   YASH XEROX WINDOWS PRINTER AGENT PAIRING');
   console.log('======================================================');
-  console.log(`Current Backend URL: ${config.serverUrl}`);
-  console.log(`Machine Name:        ${config.machineName}\n`);
+  console.log(`Current Website/Server URL: ${config.serverUrl}`);
+  console.log(`Machine Name:               ${config.machineName}\n`);
 
-  const serverOverride = (await ask(`Backend Server URL (Press Enter to keep ${config.serverUrl}): `)).trim();
-  const targetServerUrl = (serverOverride || config.serverUrl).replace(/\/+$/, '');
+  const serverOverride = (await ask(`Website or Server URL (Press Enter for ${config.serverUrl}): `)).trim();
+  const targetServerUrl = (serverOverride || config.serverUrl)
+    .replace(/\/api\/?$/i, '')
+    .replace(/\/+$/, '');
   const code = (await ask('Enter the 8-character pairing code from your Dashboard: ')).trim().toUpperCase();
   rl.close();
 

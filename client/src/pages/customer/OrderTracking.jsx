@@ -45,14 +45,21 @@ export default function OrderTracking() {
 
     socket.on('order:status_updated', handleStatusUpdate);
 
+    const intervalId = setInterval(() => {
+      if (!socket.connected || socket.isFallback) {
+        fetchOrderStatus(true);
+      }
+    }, 3500);
+
     return () => {
+      clearInterval(intervalId);
       socket.off('order:status_updated', handleStatusUpdate);
     };
   }, [trackingToken]);
 
-  const fetchOrderStatus = async () => {
+  const fetchOrderStatus = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError('');
       const res = await orderApi.trackOrder(trackingToken);
       if (res.data.success) {

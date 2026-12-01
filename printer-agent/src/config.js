@@ -5,7 +5,7 @@ const configFilePath = path.join(__dirname, '..', '.agent-config.json');
 
 function loadConfig() {
   const defaults = {
-    serverUrl: process.env.SERVER_URL || 'http://localhost:5000',
+    serverUrl: process.env.SERVER_URL || 'https://xerox-lovat.vercel.app',
     machineName: process.env.COMPUTERNAME || require('os').hostname() || 'Windows-Print-Station',
     pairingToken: process.env.PAIRING_TOKEN || null,
     agentId: null,

@@ -27,14 +27,7 @@ export default function Login() {
       if (res.data?.success && res.data.settings?.shop_name) {
         setShopName(res.data.settings.shop_name);
       }
-    }).catch((err) => {
-      if (
-        err?.response?.status === 503 ||
-        err?.response?.data?.code === 'PERSISTENT_BACKEND_REQUIRED'
-      ) {
-        setShowBackendConfig(true);
-      }
-    });
+    }).catch(() => {});
   }, []);
 
   const handleSaveBackendUrl = async (e, overrideUrl = null) => {
@@ -90,22 +83,10 @@ export default function Login() {
       await login(email, password);
       navigate('/yashxerox-dashboard');
     } catch (err) {
-      if (
-        err.response?.status === 405 ||
-        err.response?.status === 503 ||
-        err.response?.data?.code === 'PERSISTENT_BACKEND_REQUIRED' ||
-        err.message?.includes('405')
-      ) {
+      if (err.code === 'ERR_NETWORK' || !err.response) {
         setError(
-          err.response?.data?.message ||
-            'Persistent backend API not connected. Please set VITE_API_URL in Vercel or specify your shop backend URL below.'
+          'Cannot reach server. Check your internet connection or click Advanced Server Settings below to reset to /api.'
         );
-        setShowBackendConfig(true);
-      } else if (err.code === 'ERR_NETWORK' || !err.response) {
-        setError(
-          'Cannot reach backend server. Please verify your shop server is running and reachable.'
-        );
-        setShowBackendConfig(true);
       } else {
         setError(err.response?.data?.message || err.message || 'Invalid credentials. Please verify your email and password.');
       }
@@ -205,16 +186,16 @@ export default function Login() {
               className="text-[11px] font-semibold text-[#77786D] hover:text-[#424D32] flex items-center justify-center gap-1.5 mx-auto transition-colors cursor-pointer"
             >
               <Server className="w-3.5 h-3.5" />
-              <span>{showBackendConfig ? 'Hide Backend Configuration' : '⚙️ Shop Backend Server Settings'}</span>
+              <span>{showBackendConfig ? 'Hide Advanced Server Settings' : '⚙️ Advanced: Connect Dedicated Shop Server (Optional)'}</span>
             </button>
 
             {showBackendConfig && (
               <div className="mt-3 p-3.5 bg-[#F8F6F0] border border-[#E5E1D6] rounded-2xl text-left space-y-2.5 animate-fadeIn">
                 <div className="text-[11px] font-bold text-[#424D32]">
-                  Shop Backend Server URL:
+                  External Shop Backend Server URL (Optional):
                 </div>
                 <p className="text-[10px] text-[#77786D] leading-relaxed">
-                  Paste your live backend URL here: either your <strong className="text-[#424D32]">Render URL</strong> (e.g. <code className="bg-white px-1 rounded">https://yash-xerox-backend.onrender.com</code>), your <strong className="text-[#424D32]">Cloudflare Tunnel URL</strong> from <code className="bg-white px-1 rounded">START_SHOP_BACKEND.bat</code>, or <code className="bg-white px-1 rounded">http://localhost:5000</code> on this same PC.
+                  Yash Xerox already works automatically on this website (<code className="bg-white px-1 rounded">/api</code>). Only enter a custom URL below if you want to connect your own dedicated backend server (e.g. Render or your shop PC Cloudflare Tunnel).
                 </p>
                 <div className="flex gap-2">
                   <input
@@ -237,10 +218,10 @@ export default function Login() {
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => handleSaveBackendUrl(null, 'http://localhost:5000')}
+                    onClick={() => handleSaveBackendUrl(null, '')}
                     className="text-[10px] font-bold text-[#65734A] hover:underline cursor-pointer"
                   >
-                    Use Localhost (http://localhost:5000) →
+                    Use Default Website Server (/api) →
                   </button>
                   <div className="text-[9px] text-[#77786D]">
                     Active API: <code className="font-mono bg-white px-1 py-0.5 rounded border border-[#E5E1D6]">{getApiBaseUrl()}</code>

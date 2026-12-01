@@ -110,7 +110,15 @@ export default function PrinterDashboard() {
     socket.on('printer:status_change', handleUpdate);
     socket.on('printer:test_result', handleTestResult);
 
+    const intervalId = setInterval(() => {
+      if (!socket.connected || socket.isFallback) {
+        fetchPrinters(true);
+        fetchAgents();
+      }
+    }, 3000);
+
     return () => {
+      clearInterval(intervalId);
       socket.off('printers:updated', handleUpdate);
       socket.off('agents:updated', handleUpdate);
       socket.off('printer:status_change', handleUpdate);
@@ -118,9 +126,9 @@ export default function PrinterDashboard() {
     };
   }, []);
 
-  const fetchPrinters = async () => {
+  const fetchPrinters = async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const res = await printerApi.getPrinters();
       if (res.data.success) {
         setPrinters(res.data.printers || []);

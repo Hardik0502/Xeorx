@@ -159,7 +159,8 @@ export const uploadApi = {
       throw new Error(initRes.data?.message || 'Failed to initialize upload session.');
     }
 
-    const { mode, documentId, presignedUrl, partUrls, partSize, uploadId, totalChunks } = initRes.data;
+    const { mode, documentId, presignedUrl, partUrls, partSize, uploadId, totalChunks, chunkSize: serverChunkSize } = initRes.data;
+    const activeChunkSize = serverChunkSize || chunkSize;
 
     try {
       if (mode === 's3_put') {
@@ -221,8 +222,8 @@ export const uploadApi = {
 
         for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
           if (!alreadyUploaded.has(chunkIndex)) {
-            const start = chunkIndex * chunkSize;
-            const end = Math.min(file.size, start + chunkSize);
+            const start = chunkIndex * activeChunkSize;
+            const end = Math.min(file.size, start + activeChunkSize);
             const chunk = file.slice(start, end);
 
             const formData = new FormData();
