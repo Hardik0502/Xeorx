@@ -2,18 +2,37 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
-import Busboy from 'busboy';
-import { PDFDocument, PageSizes, StandardFonts, rgb } from 'pdf-lib';
-import {
-  S3Client,
-  PutObjectCommand,
-  GetObjectCommand,
-  CreateMultipartUploadCommand,
-  UploadPartCommand,
-  CompleteMultipartUploadCommand,
-  AbortMultipartUploadCommand,
-} from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+// Lazy-loaded optional SDKs so cold starts on /api/health, /auth/login, /orders, /agent/*
+// never fail at module load even under strict serverless bundlers.
+let cachedPdfLib = null;
+async function getPdfLib() {
+  if (!cachedPdfLib) {
+    cachedPdfLib = await import('pdf-lib');
+  }
+  return cachedPdfLib;
+}
+
+let cachedBusboy = null;
+async function getBusboy() {
+  if (!cachedBusboy) {
+    const mod = await import('busboy');
+    cachedBusboy = mod.default || mod;
+  }
+  return cachedBusboy;
+}
+
+let cachedS3Sdk = null;
+async function getS3Sdk() {
+  if (!cachedS3Sdk) {
+    const [s3, presigner] = await Promise.all([
+      import('@aws-sdk/client-s3'),
+      import('@aws-sdk/s3-request-presigner'),
+    ]);
+    cachedS3Sdk = { ...s3, getSignedUrl: presigner.getSignedUrl };
+  }
+  return cachedS3Sdk;
+}
 
 const SHOP_TIMEZONE = process.env.SHOP_TIMEZONE || 'Asia/Kolkata';
 const CLOUD_STORE_URL = 'https://api.restful-api.dev/objects';
@@ -112,9 +131,10 @@ function isS3Configured() {
   );
 }
 
-function getS3Client() {
+async function getS3Client() {
   if (!isS3Configured()) return null;
   if (!s3ClientInstance) {
+    const { S3Client } = await getS3Sdk();
     const cfg = {
       region: process.env.S3_REGION || 'auto',
       credentials: {
@@ -134,7 +154,8 @@ function getS3Client() {
 }
 
 async function s3PutBuffer(key, buffer, contentType = 'application/octet-stream') {
-  const client = getS3Client();
+  const client = await getS3Client();
+  const { PutObjectCommand } = await getS3Sdk();
   await client.send(
     new PutObjectCommand({
       Bucket: process.env.S3_BUCKET,
@@ -146,7 +167,8 @@ async function s3PutBuffer(key, buffer, contentType = 'application/octet-stream'
 }
 
 async function s3GetBuffer(key) {
-  const client = getS3Client();
+  const client = await getS3Client();
+  const { GetObjectCommand } = await getS3Sdk();
   const res = await client.send(
     new GetObjectCommand({
       Bucket: process.env.S3_BUCKET,
@@ -693,6 +715,7 @@ async function verifyAndNormalizeBuffer(rawBuffer, originalName, mimeType = '') 
   }
 
   // 1. PDF — Exact Page Count Verification
+  const { PDFDocument, PageSizes, StandardFonts, rgb } = await getPdfLib();
   if (ext === '.pdf') {
     const header = rawBuffer.subarray(0, 16).toString('latin1');
     if (!header.includes('%PDF-')) {
@@ -894,7 +917,8 @@ async function readJsonBody(req) {
   return JSON.parse(text);
 }
 
-function parseMultipart(req) {
+async function parseMultipart(req) {
+  const Busboy = await getBusboy();
   return new Promise((resolve, reject) => {
     const bb = Busboy({
       headers: req.headers,
@@ -1475,9 +1499,15 @@ export default async function handler(req, res) {
       const docId = `updoc_${crypto.randomUUID()}`;
       const storedFilename = `doc-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
       const storageKey = `raw/${storedFilename}`;
-      const client = getS3Client();
+      const client = await getS3Client();
 
       if (client) {
+        const {
+          CreateMultipartUploadCommand,
+          UploadPartCommand,
+          PutObjectCommand,
+          getSignedUrl,
+        } = await getS3Sdk();
         if (sizeNum > 20 * 1024 * 1024) {
           const partSize = 10 * 1024 * 1024;
           const totalParts = Math.ceil(sizeNum / partSize);
@@ -1588,11 +1618,12 @@ export default async function handler(req, res) {
       if (!pending) {
         return res.status(404).json({ success: false, message: 'Upload session not found.' });
       }
-      const client = getS3Client();
+      const client = await getS3Client();
       if (!client) {
         return res.status(400).json({ success: false, message: 'S3 storage is not configured.' });
       }
       if (pending.s3UploadId && Array.isArray(parts) && parts.length > 0) {
+        const { CompleteMultipartUploadCommand } = await getS3Sdk();
         await client.send(
           new CompleteMultipartUploadCommand({
             Bucket: process.env.S3_BUCKET,
@@ -1683,7 +1714,9 @@ export default async function handler(req, res) {
       const doc = store.uploadedDocuments.find((d) => d.id === documentId);
       if (doc && doc.s3UploadId && isS3Configured()) {
         try {
-          await getS3Client().send(
+          const client = await getS3Client();
+          const { AbortMultipartUploadCommand } = await getS3Sdk();
+          await client.send(
             new AbortMultipartUploadCommand({
               Bucket: process.env.S3_BUCKET,
               Key: doc.rawStorageKey,
