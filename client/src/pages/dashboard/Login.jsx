@@ -83,6 +83,18 @@ export default function Login() {
       await login(email, password);
       navigate('/yashxerox-dashboard');
     } catch (err) {
+      // Auto-recover if a stale custom backend URL in localStorage caused HTTP 405
+      if (err.response?.status === 405 && getCustomApiUrl()) {
+        try {
+          setCustomApiUrl('');
+          setBackendUrlInput('');
+          await login(email, password);
+          navigate('/yashxerox-dashboard');
+          return;
+        } catch (retryErr) {
+          err = retryErr;
+        }
+      }
       if (err.code === 'ERR_NETWORK' || !err.response) {
         setError(
           'Cannot reach server. Check your internet connection or click Advanced Server Settings below to reset to /api.'

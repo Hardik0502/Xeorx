@@ -31,6 +31,19 @@ export function getApiBaseUrl() {
     const custom = localStorage.getItem('yx_api_url');
     if (custom && custom.trim()) {
       const raw = custom.trim().replace(/\/+$/, '');
+      try {
+        const parsed = new URL(raw);
+        // Never allow same-origin subpaths like https://xerox-lovat.vercel.app/yashxerox-dashboard to hijack /api
+        if (parsed.hostname === window.location.hostname) {
+          localStorage.removeItem('yx_api_url');
+          return '/api';
+        }
+      } catch (e) {
+        if (raw.startsWith('/')) {
+          localStorage.removeItem('yx_api_url');
+          return '/api';
+        }
+      }
       return raw.endsWith('/api') ? raw : `${raw}/api`;
     }
   }
