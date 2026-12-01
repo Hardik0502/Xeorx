@@ -80,7 +80,7 @@ export default function Login() {
     setLoading(true);
 
     try {
-      await login(email, password);
+      await login(email.trim(), password);
       navigate('/yashxerox-dashboard');
     } catch (err) {
       // Auto-recover if a stale custom backend URL in localStorage caused HTTP 405
@@ -88,7 +88,7 @@ export default function Login() {
         try {
           setCustomApiUrl('');
           setBackendUrlInput('');
-          await login(email, password);
+          await login(email.trim(), password);
           navigate('/yashxerox-dashboard');
           return;
         } catch (retryErr) {
@@ -100,7 +100,9 @@ export default function Login() {
           'Cannot reach server. Check your internet connection or click Advanced Server Settings below to reset to /api.'
         );
       } else {
-        setError(err.response?.data?.message || err.message || 'Invalid credentials. Please verify your email and password.');
+        const msg = err.response?.data?.message || err.message || 'Invalid credentials. Please verify your email and password.';
+        const activeApi = getApiBaseUrl();
+        setError(activeApi !== '/api' ? `${msg} (Server: ${activeApi})` : msg);
       }
     } finally {
       setLoading(false);

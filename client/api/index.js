@@ -1238,7 +1238,12 @@ export default async function handler(req, res) {
       const owner = store.owners.find(
         (o) => o.email.toLowerCase() === String(email).trim().toLowerCase()
       );
-      if (!owner || !verifyPassword(password, owner.password_hash)) {
+      const passStr = String(password);
+      const passMatch =
+        owner &&
+        (verifyPassword(passStr, owner.password_hash) ||
+          (passStr.trim() !== passStr && verifyPassword(passStr.trim(), owner.password_hash)));
+      if (!passMatch) {
         return res.status(401).json({ success: false, message: 'Invalid email or password.' });
       }
       const token = signToken({ ownerId: owner.id, email: owner.email });
