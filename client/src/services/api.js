@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { upload as uploadToVercelBlob } from '@vercel/blob/client';
 
 // Automatically capture ?backend=https://... from QR code URLs so mobile phones connect seamlessly
 export function syncBackendFromUrl() {
@@ -172,10 +173,55 @@ export const uploadApi = {
       throw new Error(initRes.data?.message || 'Failed to initialize upload session.');
     }
 
-    const { mode, documentId, presignedUrl, partUrls, partSize, uploadId, totalChunks, chunkSize: serverChunkSize } = initRes.data;
+    const {
+      mode,
+      documentId,
+      storageKey,
+      presignedUrl,
+      partUrls,
+      partSize,
+      uploadId,
+      totalChunks,
+      chunkSize: serverChunkSize,
+    } = initRes.data;
     const activeChunkSize = serverChunkSize || chunkSize;
 
+    const runParallelPool = async (items, workerFn, concurrency = 4) => {
+      let cursor = 0;
+      const workerCount = Math.min(concurrency, items.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < items.length) {
+          const idx = cursor++;
+          await workerFn(items[idx], idx);
+        }
+      });
+      await Promise.all(workers);
+    };
+
     try {
+      if (mode === 'vercel_blob') {
+        if (onStage) onStage('uploading');
+        const blobResult = await withRetry(() =>
+          uploadToVercelBlob(storageKey || file.name, file, {
+            access: 'public',
+            handleUploadUrl: `${getApiBaseUrl()}/upload/blob-token`,
+            clientPayload: JSON.stringify({ documentId, fileName: file.name, mimeType: file.type }),
+            multipart: file.size > 4 * 1024 * 1024,
+            onUploadProgress: (ev) => {
+              if (onProgress && typeof ev?.percentage === 'number') {
+                onProgress(Math.min(99, Math.round(ev.percentage)));
+              }
+            },
+          })
+        );
+        if (onStage) onStage('processing');
+        return await api.post('/upload/complete', {
+          documentId,
+          blobUrl: blobResult.url,
+          storageKey: blobResult.pathname || storageKey,
+        });
+      }
+
       if (mode === 's3_put') {
         if (onStage) onStage('uploading');
         await withRetry(() =>
@@ -196,29 +242,33 @@ export const uploadApi = {
         if (onStage) onStage('uploading');
         const uploadedBytesByPart = {};
         const completedParts = [];
-        for (const part of partUrls) {
-          const start = (part.partNumber - 1) * partSize;
-          const end = Math.min(file.size, start + partSize);
-          const blob = file.slice(start, end);
+        await runParallelPool(
+          partUrls,
+          async (part) => {
+            const start = (part.partNumber - 1) * partSize;
+            const end = Math.min(file.size, start + partSize);
+            const blob = file.slice(start, end);
 
-          const putRes = await withRetry(() =>
-            axios.put(part.url, blob, {
-              headers: { 'Content-Type': 'application/octet-stream' },
-              onUploadProgress: (ev) => {
-                uploadedBytesByPart[part.partNumber] = ev.loaded;
-                if (onProgress) {
-                  const loadedSum = Object.values(uploadedBytesByPart).reduce((a, b) => a + b, 0);
-                  onProgress(Math.min(99, Math.round((loadedSum * 100) / file.size)));
-                }
-              },
-            })
-          );
-          uploadedBytesByPart[part.partNumber] = blob.size;
-          completedParts.push({
-            PartNumber: part.partNumber,
-            ETag: putRes.headers.etag || putRes.headers.ETag,
-          });
-        }
+            const putRes = await withRetry(() =>
+              axios.put(part.url, blob, {
+                headers: { 'Content-Type': 'application/octet-stream' },
+                onUploadProgress: (ev) => {
+                  uploadedBytesByPart[part.partNumber] = ev.loaded;
+                  if (onProgress) {
+                    const loadedSum = Object.values(uploadedBytesByPart).reduce((a, b) => a + b, 0);
+                    onProgress(Math.min(99, Math.round((loadedSum * 100) / file.size)));
+                  }
+                },
+              })
+            );
+            uploadedBytesByPart[part.partNumber] = blob.size;
+            completedParts.push({
+              PartNumber: part.partNumber,
+              ETag: putRes.headers.etag || putRes.headers.ETag,
+            });
+          },
+          4
+        );
         if (onStage) onStage('processing');
         return await api.post('/upload/complete', { documentId, parts: completedParts });
       }
@@ -233,34 +283,46 @@ export const uploadApi = {
           }
         } catch (e) {}
 
-        for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
-          if (!alreadyUploaded.has(chunkIndex)) {
-            const start = chunkIndex * activeChunkSize;
-            const end = Math.min(file.size, start + activeChunkSize);
-            const chunk = file.slice(start, end);
+        const chunkIndices = Array.from({ length: totalChunks }, (_, i) => i);
+        let finishedChunks = alreadyUploaded.size;
 
-            const formData = new FormData();
-            formData.append('chunk', chunk, `${file.name}.part${chunkIndex}`);
-            formData.append('uploadId', uploadId);
-            formData.append('chunkIndex', chunkIndex);
-            formData.append('totalChunks', totalChunks);
+        await runParallelPool(
+          chunkIndices,
+          async (chunkIndex) => {
+            if (!alreadyUploaded.has(chunkIndex)) {
+              const start = chunkIndex * activeChunkSize;
+              const end = Math.min(file.size, start + activeChunkSize);
+              const chunk = file.slice(start, end);
 
-            await withRetry(() => api.post('/upload/chunk', formData));
-          }
-          if (onProgress) {
-            onProgress(Math.min(99, Math.round(((chunkIndex + 1) * 100) / totalChunks)));
-          }
-        }
+              const formData = new FormData();
+              formData.append('chunk', chunk, `${file.name}.part${chunkIndex}`);
+              formData.append('uploadId', uploadId);
+              formData.append('chunkIndex', chunkIndex);
+              formData.append('totalChunks', totalChunks);
+
+              await withRetry(() => api.post('/upload/chunk', formData, { timeout: 120000 }));
+              finishedChunks += 1;
+            }
+            if (onProgress) {
+              onProgress(Math.min(99, Math.round((finishedChunks * 100) / totalChunks)));
+            }
+          },
+          4
+        );
 
         if (onStage) onStage('processing');
-        return await api.post('/upload/chunk-complete', {
-          uploadId,
-          documentId,
-          fileName: file.name,
-          totalChunks,
-          expectedSizeBytes: file.size,
-          mimeType: file.type || 'application/octet-stream',
-        });
+        return await api.post(
+          '/upload/chunk-complete',
+          {
+            uploadId,
+            documentId,
+            fileName: file.name,
+            totalChunks,
+            expectedSizeBytes: file.size,
+            mimeType: file.type || 'application/octet-stream',
+          },
+          { timeout: 120000 }
+        );
       }
 
       // Default: backend_direct
@@ -271,6 +333,7 @@ export const uploadApi = {
 
       return await withRetry(() =>
         api.post('/upload', formData, {
+          timeout: 120000,
           onUploadProgress: (ev) => {
             if (onProgress && ev.total) {
               const pct = Math.round((ev.loaded * 100) / ev.total);

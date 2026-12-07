@@ -217,6 +217,7 @@ export default function CustomerHome() {
                   sha256: fileData.sha256,
                   pageCount: fileData.pageCount,
                   isNormalized: Boolean(fileData.isNormalized),
+                  verificationToken: fileData.verificationToken || null,
                   mimeType: fileData.mimeType || d.mimeType,
                   errorMessage: '',
                 }
@@ -520,6 +521,7 @@ export default function CustomerHome() {
         customerEmail: undefined,
         documents: readyDocs.map((d) => ({
           documentId: d.documentId,
+          verificationToken: d.verificationToken || undefined,
           name: d.originalName,
           originalName: d.originalName,
           storedFilename: d.storedFilename,

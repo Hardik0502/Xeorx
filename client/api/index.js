@@ -34,6 +34,31 @@ async function getS3Sdk() {
   return cachedS3Sdk;
 }
 
+let cachedBlobSdk = null;
+async function getBlobSdk() {
+  if (!cachedBlobSdk) {
+    const [blobServer, blobClient] = await Promise.all([
+      import('@vercel/blob'),
+      import('@vercel/blob/client'),
+    ]);
+    cachedBlobSdk = { ...blobServer, ...blobClient };
+  }
+  return cachedBlobSdk;
+}
+
+function isVercelBlobConfigured() {
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+}
+
+function getKvConfig() {
+  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (url && token) {
+    return { url: url.replace(/\/+$/, ''), token };
+  }
+  return null;
+}
+
 const SHOP_TIMEZONE = process.env.SHOP_TIMEZONE || 'Asia/Kolkata';
 const CLOUD_STORE_URL = 'https://api.restful-api.dev/objects';
 const CLOUD_STORE_ID = process.env.CLOUD_STORE_OBJECT_ID || 'ff808181a09d98f701a2224873c671d2';
@@ -67,11 +92,13 @@ const OFFICE_EXTENSIONS_NEEDING_LIBREOFFICE = new Set([
   '.tiff',
 ]);
 
-const MAX_S3_FILE_BYTES = 1024 * 1024 * 1024; // 1 GB with S3/R2
-const MAX_VERCEL_TMP_BYTES = 50 * 1024 * 1024; // 50 MB when running without S3 on Vercel /tmp
+const MAX_S3_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB with S3/R2 or Vercel Blob
+const MAX_VERCEL_DIRECT_BYTES = 4 * 1024 * 1024; // 4 MB single-request limit on Vercel without Blob/S3
 const AGENT_HEARTBEAT_TTL_MS = 45000;
+const POST_PRINT_DELETE_DELAY_MS = 5 * 60 * 1000; // Auto-delete 5 minutes after successful print
 
 let memoryStoreCache = null;
+let lastCloudSyncError = null;
 
 // ---------------------------------------------------------------------------
 // Shop Timezone Date Helpers (Asia/Kolkata)
@@ -180,6 +207,93 @@ async function s3GetBuffer(key) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
   return Buffer.concat(chunks);
+}
+
+async function s3DeleteObject(key) {
+  if (!isS3Configured() || !key) return;
+  try {
+    const client = await getS3Client();
+    const { DeleteObjectCommand } = await getS3Sdk();
+    await client.send(new DeleteObjectCommand({ Bucket: process.env.S3_BUCKET, Key: key }));
+  } catch (e) {}
+}
+
+async function blobDeleteUrl(url) {
+  if (!isVercelBlobConfigured() || !url) return;
+  try {
+    const { del } = await getBlobSdk();
+    await del(url);
+  } catch (e) {}
+}
+
+async function deleteStoredDocFile(doc) {
+  if (!doc) return;
+  const provider = doc.storage_provider || doc.storageProvider;
+  const key = doc.storage_key || doc.storageKey;
+  const rawKey = doc.raw_storage_key || doc.rawStorageKey;
+  const blobUrl = doc.blob_url || doc.blobUrl;
+
+  if (provider === 'vercel_blob' || blobUrl) {
+    await blobDeleteUrl(blobUrl || key);
+  } else if (provider === 's3') {
+    if (key) await s3DeleteObject(key);
+    if (rawKey && rawKey !== key) await s3DeleteObject(rawKey);
+  } else {
+    for (const k of [key, rawKey]) {
+      if (!k) continue;
+      try {
+        const fp = path.join(UPLOAD_ROOT, k);
+        if (fs.existsSync(fp)) fs.unlinkSync(fp);
+      } catch (e) {}
+    }
+  }
+}
+
+async function purgeExpiredFiles(store) {
+  const now = Date.now();
+  let changed = false;
+
+  for (const ord of store.orders || []) {
+    if (ord.status !== 'completed' && ord.status !== 'ready') continue;
+    for (const d of ord.documents || []) {
+      if (d.purge_after && d.purge_after <= now && !d.file_purged) {
+        await deleteStoredDocFile(d);
+        d.file_purged = true;
+        d.storage_key = null;
+        d.blob_url = null;
+        d.purge_after = null;
+        changed = true;
+      }
+    }
+  }
+
+  const remainingUploaded = [];
+  for (const ud of store.uploadedDocuments || []) {
+    if (ud.purgeAfter && ud.purgeAfter <= now) {
+      await deleteStoredDocFile(ud);
+      changed = true;
+    } else {
+      remainingUploaded.push(ud);
+    }
+  }
+  if (remainingUploaded.length !== (store.uploadedDocuments || []).length) {
+    store.uploadedDocuments = remainingUploaded;
+  }
+  return changed;
+}
+
+function scheduleOrderPurge(store, order, delayMs = POST_PRINT_DELETE_DELAY_MS) {
+  if (!order) return;
+  const targetTs = Date.now() + delayMs;
+  for (const d of order.documents || []) {
+    if (!d.file_purged && !d.purge_after) {
+      d.purge_after = targetTs;
+    }
+    const up = (store.uploadedDocuments || []).find((u) => u.id === d.uploaded_document_id);
+    if (up) {
+      up.purgeAfter = targetTs;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -389,54 +503,136 @@ function hydrateStoreShape(raw) {
   store.testPrints = store.testPrints.filter(
     (tp) => now - new Date(tp.createdAt).getTime() < 5 * 60 * 1000
   );
-  if (store.uploadedDocuments.length > 300) {
-    store.uploadedDocuments = store.uploadedDocuments.slice(-200);
+  if (store.uploadedDocuments.length > 50) {
+    store.uploadedDocuments = store.uploadedDocuments.slice(-50);
   }
-  if (store.printJobs.length > 500) {
-    store.printJobs = store.printJobs.slice(-300);
+  if (store.printJobs.length > 200) {
+    store.printJobs = store.printJobs.slice(-150);
   }
-  if (store.orders.length > 300) {
-    store.orders = store.orders.slice(-250);
+  if (store.orders.length > 120) {
+    store.orders = store.orders.slice(-100);
   }
 
   return store;
 }
 
-async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 4500) {
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 10000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    return await fetch(url, {
+      ...options,
+      headers: {
+        'User-Agent': 'YashXeroxCloud/3.0',
+        ...(options.headers || {}),
+      },
+      signal: controller.signal,
+    });
   } finally {
     clearTimeout(timer);
   }
 }
 
+async function kvGetStore() {
+  const kv = getKvConfig();
+  if (!kv) return null;
+  try {
+    const r = await fetchJsonWithTimeout(`${kv.url}/get/yashxerox:store:v3`, {
+      headers: { Authorization: `Bearer ${kv.token}` },
+    }, 5000);
+    if (!r.ok) {
+      lastCloudSyncError = `KV GET HTTP ${r.status}`;
+      return null;
+    }
+    const json = await r.json();
+    if (!json || json.result == null) return null;
+    const parsed = typeof json.result === 'string' ? JSON.parse(json.result) : json.result;
+    if (parsed && parsed.version === 3) {
+      lastCloudSyncError = null;
+      return parsed;
+    }
+  } catch (e) {
+    lastCloudSyncError = e.message;
+  }
+  return null;
+}
+
+async function kvSetStore(hydrated) {
+  const kv = getKvConfig();
+  if (!kv) return false;
+  try {
+    const r = await fetchJsonWithTimeout(`${kv.url}/set/yashxerox:store:v3`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(JSON.stringify(hydrated)),
+    }, 6000);
+    if (!r.ok) {
+      lastCloudSyncError = `KV SET HTTP ${r.status}`;
+      return false;
+    }
+    lastCloudSyncError = null;
+    return true;
+  } catch (e) {
+    lastCloudSyncError = e.message;
+    return false;
+  }
+}
+
 async function loadStore() {
-  if (!process.env.DISABLE_CLOUD_STORE) {
+  if (getKvConfig()) {
+    const kvData = await kvGetStore();
+    if (kvData) {
+      const hydrated = hydrateStoreShape(kvData);
+      memoryStoreCache = hydrated;
+      try {
+        fs.writeFileSync(LOCAL_STORE_CACHE, JSON.stringify(hydrated));
+      } catch (e) {}
+      if (await purgeExpiredFiles(hydrated)) {
+        await saveStore(hydrated);
+      }
+      return hydrated;
+    }
+  } else if (!process.env.DISABLE_CLOUD_STORE) {
     try {
       const r = await fetchJsonWithTimeout(`${CLOUD_STORE_URL}/${CLOUD_STORE_ID}`);
       if (r.ok) {
         const json = await r.json();
         if (json?.data && json.data.version === 3) {
+          lastCloudSyncError = null;
           const hydrated = hydrateStoreShape(json.data);
           memoryStoreCache = hydrated;
           try {
             fs.writeFileSync(LOCAL_STORE_CACHE, JSON.stringify(hydrated));
           } catch (e) {}
+          if (await purgeExpiredFiles(hydrated)) {
+            await saveStore(hydrated);
+          }
           return hydrated;
         }
+      } else {
+        lastCloudSyncError = `CloudStore GET HTTP ${r.status}`;
       }
-    } catch (e) {}
+    } catch (e) {
+      lastCloudSyncError = e.message || 'CloudStore fetch timeout';
+    }
   }
 
-  if (memoryStoreCache) return memoryStoreCache;
+  if (memoryStoreCache) {
+    if (await purgeExpiredFiles(memoryStoreCache)) {
+      await saveStore(memoryStoreCache);
+    }
+    return memoryStoreCache;
+  }
 
   try {
     if (fs.existsSync(LOCAL_STORE_CACHE)) {
       const parsed = JSON.parse(fs.readFileSync(LOCAL_STORE_CACHE, 'utf8'));
       const hydrated = hydrateStoreShape(parsed);
       memoryStoreCache = hydrated;
+      await purgeExpiredFiles(hydrated);
       return hydrated;
     }
   } catch (e) {}
@@ -448,14 +644,18 @@ async function loadStore() {
 
 async function saveStore(store) {
   const hydrated = hydrateStoreShape(store);
+  hydrated.rev = (Number(hydrated.rev) || 0) + 1;
+  hydrated.updatedAt = new Date().toISOString();
   memoryStoreCache = hydrated;
   try {
     fs.writeFileSync(LOCAL_STORE_CACHE, JSON.stringify(hydrated));
   } catch (e) {}
 
-  if (!process.env.DISABLE_CLOUD_STORE) {
+  if (getKvConfig()) {
+    await kvSetStore(hydrated);
+  } else if (!process.env.DISABLE_CLOUD_STORE) {
     try {
-      await fetchJsonWithTimeout(`${CLOUD_STORE_URL}/${CLOUD_STORE_ID}`, {
+      const r = await fetchJsonWithTimeout(`${CLOUD_STORE_URL}/${CLOUD_STORE_ID}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -463,7 +663,14 @@ async function saveStore(store) {
           data: hydrated,
         }),
       });
-    } catch (e) {}
+      if (!r.ok) {
+        lastCloudSyncError = `CloudStore PUT HTTP ${r.status}`;
+      } else {
+        lastCloudSyncError = null;
+      }
+    } catch (e) {
+      lastCloudSyncError = e.message || 'CloudStore save timeout';
+    }
   }
   return hydrated;
 }
@@ -822,6 +1029,109 @@ async function verifyAndNormalizeBuffer(rawBuffer, originalName, mimeType = '') 
   };
 }
 
+async function countLargeRemotePdfPages(url, fileSizeBytes) {
+  const fetchRange = async (start, end) => {
+    const r = await fetch(url, {
+      headers: { Range: `bytes=${Math.max(0, start)}-${Math.max(0, end)}` },
+    });
+    if (!r.ok && r.status !== 206) throw new Error(`HTTP ${r.status}`);
+    return Buffer.from(await r.arrayBuffer());
+  };
+
+  // Read last 64 KB to inspect trailer & /Root object number
+  const tailSize = Math.min(fileSizeBytes, 65536);
+  const tailText = (await fetchRange(fileSizeBytes - tailSize, fileSizeBytes - 1)).toString('latin1');
+  if (tailText.includes('/Encrypt')) {
+    throw new DocumentError(
+      'ENCRYPTED_PDF',
+      'This PDF is password-protected or encrypted. Please remove the password before uploading.',
+      422
+    );
+  }
+
+  const rootMatch = tailText.match(/\/Root\s+(\d+)\s+\d+\s+R/);
+  const headText = (await fetchRange(0, Math.min(fileSizeBytes - 1, 2047))).toString('latin1');
+  if (!headText.includes('%PDF-')) {
+    throw new DocumentError('CORRUPTED_PDF', 'Uploaded file is not a valid PDF document.', 422);
+  }
+
+  // Try extracting root /Pages /Count from tail or xref offsets if standard cross-reference table exists
+  const counts = [];
+  const pagesPattern = /\/Type\s*\/Pages\b[\s\S]{0,400}?\/Count\s+(\d+)/g;
+  let m;
+  while ((m = pagesPattern.exec(tailText)) !== null) {
+    counts.push(parseInt(m[1], 10));
+  }
+  if (rootMatch) {
+    const startXrefMatch = tailText.match(/startxref\s+(\d+)/);
+    if (startXrefMatch) {
+      const xrefOffset = parseInt(startXrefMatch[1], 10);
+      if (xrefOffset > 0 && xrefOffset < fileSizeBytes) {
+        const xrefBuf = (
+          await fetchRange(xrefOffset, Math.min(fileSizeBytes - 1, xrefOffset + 32768))
+        ).toString('latin1');
+        const rootObjId = rootMatch[1];
+        const lines = xrefBuf.split(/\r?\n/);
+        // Classic xref lookup if rootObjId entry is reachable
+        const objNum = parseInt(rootObjId, 10);
+        if (lines[0]?.trim() === 'xref' && lines[1]) {
+          const [firstStr] = lines[1].trim().split(/\s+/);
+          const firstObj = parseInt(firstStr, 10);
+          const idx = objNum - firstObj + 2;
+          if (idx >= 2 && lines[idx] && lines[idx].length >= 10) {
+            const rootOff = parseInt(lines[idx].slice(0, 10), 10);
+            if (!Number.isNaN(rootOff) && rootOff < fileSizeBytes) {
+              const catText = (
+                await fetchRange(rootOff, Math.min(fileSizeBytes - 1, rootOff + 2048))
+              ).toString('latin1');
+              const pagesRef = catText.match(/\/Pages\s+(\d+)\s+\d+\s+R/);
+              if (pagesRef) {
+                const pagesObjId = parseInt(pagesRef[1], 10);
+                const pIdx = pagesObjId - firstObj + 2;
+                if (pIdx >= 2 && lines[pIdx] && lines[pIdx].length >= 10) {
+                  const pOff = parseInt(lines[pIdx].slice(0, 10), 10);
+                  if (!Number.isNaN(pOff) && pOff < fileSizeBytes) {
+                    const pText = (
+                      await fetchRange(pOff, Math.min(fileSizeBytes - 1, pOff + 2048))
+                    ).toString('latin1');
+                    const exactCnt = pText.match(/\/Count\s+(\d+)/);
+                    if (exactCnt) {
+                      const val = parseInt(exactCnt[1], 10);
+                      if (Number.isInteger(val) && val >= 1) return val;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const maxCount = counts.filter((n) => Number.isInteger(n) && n >= 1).sort((a, b) => b - a)[0];
+  if (maxCount) return maxCount;
+  return null;
+}
+
+function buildUploadVerificationToken(record) {
+  return signToken({
+    verifyDoc: true,
+    id: record.id,
+    originalName: record.originalName,
+    storedFilename: record.storedFilename,
+    storageProvider: record.storageProvider,
+    storageKey: record.storageKey,
+    blobUrl: record.blobUrl || null,
+    sha256Checksum: record.sha256Checksum,
+    fileSizeBytes: record.fileSizeBytes,
+    mimeType: record.mimeType,
+    pageCount: record.pageCount,
+    isNormalized: Boolean(record.isNormalized),
+    expiresAt: record.expiresAt,
+  });
+}
+
 async function storeAndProcessBuffer({
   store,
   documentId = null,
@@ -829,6 +1139,8 @@ async function storeAndProcessBuffer({
   originalName,
   mimeType,
   alreadyInS3Key = null,
+  alreadyInBlobUrl = null,
+  preVerifiedPageCount = null,
 }) {
   const docId = documentId || `updoc_${crypto.randomUUID()}`;
   const ext = path.extname(originalName || '').toLowerCase();
@@ -836,23 +1148,61 @@ async function storeAndProcessBuffer({
   const storedFilename = `doc-${baseId}${ext}`;
   const rawStorageKey = alreadyInS3Key || `raw/${storedFilename}`;
 
-  const norm = await verifyAndNormalizeBuffer(rawBuffer, originalName, mimeType);
-  const printReadyBuffer = norm.printReadyBuffer;
-  const sha256 = crypto.createHash('sha256').update(printReadyBuffer).digest('hex');
+  let pageCount;
+  let isNormalized = false;
+  let printReadyBuffer = rawBuffer;
+  let printReadyMimeType = mimeType || 'application/pdf';
+  let sha256;
 
-  const printReadyKey = norm.isNormalized
+  if (Number.isInteger(preVerifiedPageCount) && preVerifiedPageCount >= 1 && alreadyInBlobUrl) {
+    pageCount = preVerifiedPageCount;
+    sha256 = crypto.createHash('sha256').update(`${docId}:${alreadyInBlobUrl}:${preVerifiedPageCount}`).digest('hex');
+  } else {
+    const norm = await verifyAndNormalizeBuffer(rawBuffer, originalName, mimeType);
+    pageCount = norm.pageCount;
+    isNormalized = Boolean(norm.isNormalized);
+    printReadyBuffer = norm.printReadyBuffer;
+    printReadyMimeType = norm.printReadyMimeType;
+    sha256 = crypto.createHash('sha256').update(printReadyBuffer).digest('hex');
+  }
+
+  let printReadyKey = isNormalized
     ? `documents/normalized-${baseId}.pdf`
     : alreadyInS3Key || `documents/${storedFilename}`;
-  const finalStoredFilename = path.basename(printReadyKey);
-  const provider = isS3Configured() ? 's3' : 'tmp';
+  let finalStoredFilename = path.basename(printReadyKey);
+  let provider = 'tmp';
+  let finalBlobUrl = alreadyInBlobUrl || null;
 
-  if (isS3Configured()) {
+  if (alreadyInBlobUrl) {
+    provider = 'vercel_blob';
+    if (isNormalized && isVercelBlobConfigured()) {
+      const { put } = await getBlobSdk();
+      const uploadedBlob = await put(printReadyKey, printReadyBuffer, {
+        access: 'public',
+        contentType: printReadyMimeType,
+      });
+      finalBlobUrl = uploadedBlob.url;
+      await blobDeleteUrl(alreadyInBlobUrl);
+    } else {
+      printReadyKey = finalBlobUrl;
+    }
+  } else if (isS3Configured()) {
+    provider = 's3';
     if (!alreadyInS3Key) {
       await s3PutBuffer(rawStorageKey, rawBuffer, mimeType || 'application/octet-stream');
     }
-    if (norm.isNormalized || (!alreadyInS3Key && printReadyKey !== rawStorageKey)) {
-      await s3PutBuffer(printReadyKey, printReadyBuffer, norm.printReadyMimeType);
+    if (isNormalized || (!alreadyInS3Key && printReadyKey !== rawStorageKey)) {
+      await s3PutBuffer(printReadyKey, printReadyBuffer, printReadyMimeType);
     }
+  } else if (isVercelBlobConfigured()) {
+    provider = 'vercel_blob';
+    const { put } = await getBlobSdk();
+    const uploadedBlob = await put(printReadyKey, printReadyBuffer, {
+      access: 'public',
+      contentType: printReadyMimeType,
+    });
+    finalBlobUrl = uploadedBlob.url;
+    printReadyKey = finalBlobUrl;
   } else {
     fs.mkdirSync(path.join(UPLOAD_ROOT, 'raw'), { recursive: true });
     fs.mkdirSync(path.join(UPLOAD_ROOT, 'documents'), { recursive: true });
@@ -871,16 +1221,18 @@ async function storeAndProcessBuffer({
     storageProvider: provider,
     storageKey: printReadyKey,
     rawStorageKey,
+    blobUrl: finalBlobUrl,
     sha256Checksum: sha256,
-    fileSizeBytes: rawBuffer.length,
+    fileSizeBytes: rawBuffer ? rawBuffer.length : 0,
     mimeType: mimeType || 'application/octet-stream',
-    pageCount: norm.pageCount,
-    isNormalized: Boolean(norm.isNormalized),
+    pageCount,
+    isNormalized,
     processingStatus: 'ready',
     expiresAt,
     createdAt: new Date().toISOString(),
   };
 
+  const verificationToken = buildUploadVerificationToken(record);
   store.uploadedDocuments = store.uploadedDocuments.filter((d) => d.id !== docId);
   store.uploadedDocuments.push(record);
   await saveStore(store);
@@ -893,12 +1245,14 @@ async function storeAndProcessBuffer({
     filePath: printReadyKey,
     storageKey: printReadyKey,
     rawStorageKey,
+    blobUrl: finalBlobUrl,
     storageProvider: provider,
-    fileSizeBytes: rawBuffer.length,
+    fileSizeBytes: record.fileSizeBytes,
     sha256,
     mimeType: record.mimeType,
-    pageCount: norm.pageCount,
-    isNormalized: Boolean(norm.isNormalized),
+    pageCount,
+    isNormalized,
+    verificationToken,
     processingStatus: 'ready',
   };
 }
@@ -922,7 +1276,7 @@ async function parseMultipart(req) {
   return new Promise((resolve, reject) => {
     const bb = Busboy({
       headers: req.headers,
-      limits: { fileSize: MAX_VERCEL_TMP_BYTES, files: 2 },
+      limits: { fileSize: 50 * 1024 * 1024, files: 2 },
     });
     const fields = {};
     let fileResult = null;
@@ -1220,6 +1574,10 @@ export default async function handler(req, res) {
         mode: 'vercel_serverless',
         service: 'Yash Xerox Cloud API (Vercel)',
         s3Configured: isS3Configured(),
+        blobConfigured: isVercelBlobConfigured(),
+        kvConfigured: Boolean(getKvConfig()),
+        stateStoreMode: getKvConfig() ? 'kv_rest' : 'cloud_store_fallback',
+        lastCloudSyncError,
         agentTransport: 'https_polling',
         time: new Date().toISOString(),
       });
@@ -1490,14 +1848,24 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, message: 'File is empty (0 bytes).' });
       }
 
-      const maxBytes = isS3Configured() ? MAX_S3_FILE_BYTES : MAX_VERCEL_TMP_BYTES;
+      const hasCloudBlob = isS3Configured() || isVercelBlobConfigured();
+      const maxBytes = hasCloudBlob ? MAX_S3_FILE_BYTES : 50 * 1024 * 1024;
       if (sizeNum > maxBytes) {
         return res.status(413).json({
           success: false,
           code: 'FILE_TOO_LARGE',
-          message: isS3Configured()
-            ? 'File exceeds 1 GB limit.'
-            : 'Large files over 50 MB (e.g. 500-1000+ page scans) require S3/R2 storage or connecting your Shop PC Backend (START_SHOP_BACKEND.bat).',
+          message: hasCloudBlob
+            ? 'File exceeds 2 GB maximum limit.'
+            : 'Large files over 50 MB require Vercel Blob (BLOB_READ_WRITE_TOKEN), S3/R2, or your Shop PC Backend (START_SHOP_BACKEND.bat).',
+        });
+      }
+
+      if (!hasCloudBlob && process.env.VERCEL && sizeNum > MAX_VERCEL_DIRECT_BYTES) {
+        return res.status(413).json({
+          success: false,
+          code: 'CLOUD_BLOB_REQUIRED',
+          message:
+            'Files over 4 MB on Vercel require Vercel Blob Storage (create a free Blob Store in Vercel Dashboard -> Storage) or S3/R2, OR connect your Shop PC Server (START_SHOP_BACKEND.bat) for 500+ page / 1 GB+ uploads.',
         });
       }
 
@@ -1595,37 +1963,140 @@ export default async function handler(req, res) {
         });
       }
 
-      // Serverless without S3: keep chunk payload <= 2 MB so Vercel's 4.5 MB limit is never hit
-      const safeChunkBytes = 2 * 1024 * 1024;
-      if (sizeNum > safeChunkBytes) {
-        const uploadId = `chk_${crypto.randomUUID()}`;
-        const totalChunks = Math.ceil(sizeNum / safeChunkBytes);
+      if (isVercelBlobConfigured()) {
+        store.uploadedDocuments.push({
+          id: docId,
+          documentId: docId,
+          originalName: fileName,
+          storedFilename,
+          storageProvider: 'vercel_blob',
+          storageKey,
+          rawStorageKey: storageKey,
+          fileSizeBytes: sizeNum,
+          mimeType: mimeType || 'application/octet-stream',
+          processingStatus: 'uploading',
+          createdAt: new Date().toISOString(),
+        });
+        await saveStore(store);
         return res.json({
           success: true,
-          mode: 'backend_chunked',
+          mode: 'vercel_blob',
           documentId: docId,
-          uploadId,
-          chunkSize: safeChunkBytes,
-          totalChunks,
+          storageKey,
         });
       }
 
+      // Single-request direct upload works cleanly up to 4 MB (well under Vercel 4.5 MB limit)
+      if (sizeNum <= MAX_VERCEL_DIRECT_BYTES) {
+        return res.json({
+          success: true,
+          mode: 'backend_direct',
+          documentId: docId,
+        });
+      }
+
+      const safeChunkBytes = 2 * 1024 * 1024;
+      const uploadId = `chk_${crypto.randomUUID()}`;
+      const totalChunks = Math.ceil(sizeNum / safeChunkBytes);
       return res.json({
         success: true,
-        mode: 'backend_direct',
+        mode: 'backend_chunked',
         documentId: docId,
+        uploadId,
+        chunkSize: safeChunkBytes,
+        totalChunks,
       });
     }
 
+    if (pathname === '/upload/blob-token' && method === 'POST') {
+      if (!isVercelBlobConfigured()) {
+        return res.status(400).json({ success: false, message: 'Vercel Blob is not configured.' });
+      }
+      const body = await readJsonBody(req);
+      const { handleUpload } = await getBlobSdk();
+      const proto = req.headers['x-forwarded-proto'] || 'https';
+      const host = req.headers['x-forwarded-host'] || req.headers.host || 'xerox-lovat.vercel.app';
+      const webReq = new Request(`${proto}://${host}${req.url}`, {
+        method: 'POST',
+        headers: new Headers(req.headers),
+        body: JSON.stringify(body),
+      });
+      const jsonResponse = await handleUpload({
+        body,
+        request: webReq,
+        onBeforeGenerateToken: async () => ({
+          allowedContentTypes: [
+            'application/pdf',
+            'image/png',
+            'image/jpeg',
+            'image/jpg',
+            'text/plain',
+            'application/octet-stream',
+          ],
+          maximumSizeInBytes: MAX_S3_FILE_BYTES,
+        }),
+        onUploadCompleted: async () => {},
+      });
+      return res.status(200).json(jsonResponse);
+    }
+
     if (pathname === '/upload/complete' && method === 'POST') {
-      const { documentId, parts } = await readJsonBody(req);
-      const pending = store.uploadedDocuments.find((d) => d.id === documentId);
-      if (!pending) {
+      const { documentId, parts, blobUrl } = await readJsonBody(req);
+      let pending = store.uploadedDocuments.find((d) => d.id === documentId);
+      if (!pending && !blobUrl) {
         return res.status(404).json({ success: false, message: 'Upload session not found.' });
       }
+      if (!pending && blobUrl) {
+        const guessedName = path.basename(new URL(blobUrl).pathname) || 'document.pdf';
+        pending = {
+          id: documentId || `updoc_${crypto.randomUUID()}`,
+          originalName: guessedName,
+          mimeType: 'application/pdf',
+          fileSizeBytes: 0,
+        };
+      }
+
+      if (blobUrl) {
+        const ext = path.extname(pending.originalName || '').toLowerCase();
+        const headRes = await fetch(blobUrl, { method: 'HEAD' }).catch(() => null);
+        const remoteSize = Number(headRes?.headers?.get('content-length') || pending.fileSizeBytes || 0);
+
+        if (ext === '.pdf' && remoteSize > 65 * 1024 * 1024) {
+          const fastPages = await countLargeRemotePdfPages(blobUrl, remoteSize);
+          if (Number.isInteger(fastPages) && fastPages >= 1) {
+            const file = await storeAndProcessBuffer({
+              store,
+              documentId: pending.id,
+              rawBuffer: Buffer.alloc(0),
+              originalName: pending.originalName,
+              mimeType: pending.mimeType,
+              alreadyInBlobUrl: blobUrl,
+              preVerifiedPageCount: fastPages,
+            });
+            file.fileSizeBytes = remoteSize;
+            return res.json({ success: true, file });
+          }
+        }
+
+        const dlRes = await fetch(blobUrl);
+        if (!dlRes.ok) {
+          return res.status(422).json({ success: false, message: 'Failed to verify uploaded Blob file.' });
+        }
+        const rawBuffer = Buffer.from(await dlRes.arrayBuffer());
+        const file = await storeAndProcessBuffer({
+          store,
+          documentId: pending.id,
+          rawBuffer,
+          originalName: pending.originalName,
+          mimeType: pending.mimeType,
+          alreadyInBlobUrl: blobUrl,
+        });
+        return res.json({ success: true, file });
+      }
+
       const client = await getS3Client();
       if (!client) {
-        return res.status(400).json({ success: false, message: 'S3 storage is not configured.' });
+        return res.status(400).json({ success: false, message: 'Cloud storage is not configured.' });
       }
       if (pending.s3UploadId && Array.isArray(parts) && parts.length > 0) {
         const { CompleteMultipartUploadCommand } = await getS3Sdk();
@@ -1768,9 +2239,32 @@ export default async function handler(req, res) {
         const clientDoc = documents[i];
         const lookupId = clientDoc.documentId || clientDoc.id || null;
         const lookupFilename = clientDoc.storedFilename || null;
-        const uploaded = store.uploadedDocuments.find(
+        let uploaded = store.uploadedDocuments.find(
           (d) => (lookupId && d.id === lookupId) || (lookupFilename && d.storedFilename === lookupFilename)
         );
+
+        // Cross-container resilience: accept cryptographically signed server verificationToken
+        if (!uploaded && clientDoc.verificationToken) {
+          const v = verifyToken(clientDoc.verificationToken);
+          if (v && v.verifyDoc && Number.isInteger(v.pageCount) && v.pageCount >= 1) {
+            uploaded = {
+              id: v.id,
+              originalName: v.originalName,
+              storedFilename: v.storedFilename,
+              storageProvider: v.storageProvider,
+              storageKey: v.storageKey,
+              blobUrl: v.blobUrl || null,
+              sha256Checksum: v.sha256Checksum,
+              fileSizeBytes: v.fileSizeBytes,
+              mimeType: v.mimeType,
+              pageCount: v.pageCount,
+              isNormalized: Boolean(v.isNormalized),
+              processingStatus: 'ready',
+              expiresAt: v.expiresAt,
+            };
+          }
+        }
+
         if (!uploaded) {
           return res.status(400).json({
             success: false,
@@ -1791,6 +2285,7 @@ export default async function handler(req, res) {
           storedFilename: uploaded.storedFilename,
           storageProvider: uploaded.storageProvider,
           storageKey: uploaded.storageKey,
+          blobUrl: uploaded.blobUrl || null,
           filePath: uploaded.storageKey,
           sha256Checksum: uploaded.sha256Checksum,
           fileSizeBytes: Number(uploaded.fileSizeBytes),
@@ -1819,6 +2314,7 @@ export default async function handler(req, res) {
         file_path: doc.filePath,
         storage_provider: doc.storageProvider,
         storage_key: doc.storageKey,
+        blob_url: doc.blobUrl || null,
         sha256_checksum: doc.sha256Checksum,
         file_size_bytes: doc.fileSizeBytes,
         mime_type: doc.mimeType,
@@ -1927,14 +2423,29 @@ export default async function handler(req, res) {
         return res.status(404).json({ success: false, message: 'Document record not found.' });
       }
 
+      if (foundDoc.file_purged) {
+        return res.status(410).json({
+          success: false,
+          code: 'DOCUMENT_PURGED_AFTER_PRINT',
+          message: 'Document file was automatically removed 5 minutes after printing completed.',
+        });
+      }
+
       let fileBuffer = null;
-      if (foundDoc.storage_provider === 's3' && isS3Configured()) {
+      if ((foundDoc.storage_provider === 'vercel_blob' || foundDoc.blob_url) && (foundDoc.blob_url || foundDoc.storage_key)) {
+        try {
+          const r = await fetch(foundDoc.blob_url || foundDoc.storage_key);
+          if (r.ok) fileBuffer = Buffer.from(await r.arrayBuffer());
+        } catch (e) {
+          fileBuffer = null;
+        }
+      } else if (foundDoc.storage_provider === 's3' && isS3Configured()) {
         try {
           fileBuffer = await s3GetBuffer(foundDoc.storage_key);
         } catch (e) {
           fileBuffer = null;
         }
-      } else {
+      } else if (foundDoc.storage_key) {
         const localPath = path.join(UPLOAD_ROOT, foundDoc.storage_key);
         if (fs.existsSync(localPath)) {
           fileBuffer = fs.readFileSync(localPath);
@@ -1946,7 +2457,7 @@ export default async function handler(req, res) {
           success: false,
           code: 'DOCUMENT_FILE_UNAVAILABLE',
           message:
-            'Stored document file is no longer in temporary serverless cache. For guaranteed cross-restart persistence, configure S3/R2 env vars or run START_SHOP_BACKEND.bat.',
+            'Stored document file is no longer in temporary serverless cache. Enable Vercel Blob / S3 or run START_SHOP_BACKEND.bat for persistent storage.',
         });
       }
 
@@ -2150,6 +2661,7 @@ export default async function handler(req, res) {
       const collected = parseFloat(order.total_estimated_price || 0);
       if (!isReadyOnly) {
         order.total_collected_price = String(collected.toFixed(2));
+        scheduleOrderPurge(store, order, POST_PRINT_DELETE_DELAY_MS);
       }
       order.updated_at = new Date().toISOString();
 
@@ -2410,6 +2922,7 @@ export default async function handler(req, res) {
           if (allDone && order.status !== 'completed') {
             order.status = 'ready';
             order.updated_at = new Date().toISOString();
+            scheduleOrderPurge(store, order, POST_PRINT_DELETE_DELAY_MS);
           }
         }
       } else if (status === 'printing' || status === 'downloading') {

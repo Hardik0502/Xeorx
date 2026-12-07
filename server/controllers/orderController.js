@@ -10,6 +10,7 @@ const { calculateOrderTotal } = require('../utils/priceCalculator');
 const { getProvisionalWaitingEstimate, getPrinterQueueEstimate } = require('../services/waitingTimeService');
 const queueService = require('../services/queueService');
 const storageService = require('../services/storageService');
+const cleanupService = require('../services/cleanupService');
 const socketHandler = require('../sockets/socketHandler');
 
 // 1. Customer Order Submission (Authoritative DB Verification & Pricing)
@@ -740,6 +741,8 @@ async function markOrderCompleted(req, res) {
       previousStatus: prevStatus,
       message: `Order completed! Thank you for choosing ${currentShopName}.`,
     });
+
+    await cleanupService.scheduleOrderDocumentExpiry(id, 5);
 
     return res.json({
       success: true,

@@ -305,4 +305,53 @@ test('6. Agent pairing, HTTPS register/heartbeat, order dispatch, protected down
   const listData = await listRes.json();
   assert.equal(listData.orders[0].status, 'ready');
   assert.equal(listData.summary.ready_count, 1);
+
+  // Verify 5-minute post-print automatic purge is scheduled
+  const docAfterPrint = listData.orders[0].documents[0];
+  assert.ok(docAfterPrint.purge_after > Date.now() + 4 * 60 * 1000);
+  assert.ok(docAfterPrint.purge_after <= Date.now() + 6 * 60 * 1000);
+});
+
+test('7. 3 MB upload uses single-shot backend_direct and verificationToken succeeds across containers', async () => {
+  const init3MbRes = await fetch(`${baseUrl}/api/upload/init`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fileName: 'notes18pages.pdf',
+      fileSizeBytes: 3 * 1024 * 1024,
+      mimeType: 'application/pdf',
+    }),
+  });
+  assert.equal(init3MbRes.status, 200);
+  const init3Mb = await init3MbRes.json();
+  assert.equal(init3Mb.mode, 'backend_direct');
+
+  const pdf18 = await makePdfBuffer(18);
+  const form = new FormData();
+  form.append('file', new Blob([pdf18], { type: 'application/pdf' }), 'notes18pages.pdf');
+  const upRes = await fetch(`${baseUrl}/api/upload`, { method: 'POST', body: form });
+  assert.equal(upRes.status, 200);
+  const upData = await upRes.json();
+  assert.equal(upData.file.pageCount, 18);
+  assert.ok(upData.file.verificationToken);
+
+  // Simulate another serverless container missing store.uploadedDocuments via unknown documentId
+  const ordRes = await fetch(`${baseUrl}/api/orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      customerName: 'Phone User',
+      documents: [
+        {
+          documentId: 'updoc_other_container',
+          verificationToken: upData.file.verificationToken,
+          printSettings: { colour: 'bw', sides: 'single', paperSize: 'A4', copies: 1 },
+        },
+      ],
+    }),
+  });
+  assert.equal(ordRes.status, 201);
+  const ordData = await ordRes.json();
+  assert.equal(ordData.totalPages, 18);
+  assert.equal(ordData.estimatedAmount, 18);
 });

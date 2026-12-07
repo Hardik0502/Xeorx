@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const db = require('../database/db');
 const logger = require('../utils/logger');
+const cleanupService = require('./cleanupService');
 
 let socketHandler = null;
 
@@ -527,6 +528,7 @@ async function handleJobStatusUpdate(jobId, rawStatus, details = {}, reportingAg
 
         if (ordRes.rows.length > 0) {
           const ord = ordRes.rows[0];
+          await cleanupService.scheduleOrderDocumentExpiry(job.order_id, 5);
           await db.query(
             `INSERT INTO daily_earnings (
                business_date, total_orders, completed_orders, completed_revenue, collected_revenue, pages_printed, copies_printed
