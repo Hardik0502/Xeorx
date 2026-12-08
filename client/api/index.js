@@ -2080,6 +2080,14 @@ export default async function handler(req, res) {
             file.fileSizeBytes = remoteSize;
             return res.json({ success: true, file });
           }
+          if (remoteSize > 120 * 1024 * 1024) {
+            return res.status(422).json({
+              success: false,
+              code: 'PDF_TOO_LARGE_FOR_SERVERLESS_MEMORY',
+              message:
+                'This massive PDF uses compressed cross-reference streams (>120 MB). Export as standard PDF or connect your Shop PC Server (START_SHOP_BACKEND.bat) to verify exact page count without memory limits.',
+            });
+          }
         }
 
         const dlRes = await fetch(blobUrl);
@@ -2490,12 +2498,17 @@ export default async function handler(req, res) {
       const limit = Math.min(200, Math.max(1, parseInt(parsedUrl.searchParams.get('limit') || '50', 10) || 50));
 
       const todayStr = getShopDateString();
+      const cutoff24hMs = Date.now() - 24 * 60 * 60 * 1000;
       let list = [...store.orders];
 
       if (date && date !== 'all') {
         list = list.filter((o) => o.business_date === date);
       } else if (!date) {
-        list = list.filter((o) => o.business_date === todayStr);
+        list = list.filter(
+          (o) =>
+            o.business_date === todayStr ||
+            (o.created_at && new Date(o.created_at).getTime() >= cutoff24hMs)
+        );
       }
 
       if (status && status !== 'all') {

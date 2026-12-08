@@ -353,7 +353,7 @@ async function getOrders(req, res) {
       conditions.push(`o.business_date = $${paramIndex++}`);
       params.push(date.trim());
     } else if (!date) {
-      conditions.push(`o.business_date = $${paramIndex++}`);
+      conditions.push(`(o.business_date = $${paramIndex++} OR o.created_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours')`);
       params.push(todayStr);
     }
 
