@@ -229,6 +229,13 @@ export default function CustomerHome() {
       }
     } catch (err) {
       console.error(`Upload failed for ${doc.originalName}:`, err);
+      const errMsg =
+        err.response?.data?.message ||
+        err.message ||
+        'Network or processing error during upload';
+      if (err.response?.status === 413 || err.response?.data?.code === 'CLOUD_BLOB_REQUIRED') {
+        setUploadError(errMsg);
+      }
       setDocuments((prev) =>
         prev.map((d) =>
           d.id === doc.id
@@ -237,10 +244,7 @@ export default function CustomerHome() {
                 status: 'failed',
                 progress: 0,
                 pageCount: null,
-                errorMessage:
-                  err.response?.data?.message ||
-                  err.message ||
-                  'Network or processing error during upload',
+                errorMessage: errMsg,
               }
             : d
         )
@@ -291,7 +295,7 @@ export default function CustomerHome() {
     if (!selectedFiles || selectedFiles.length === 0) return;
     setUploadError('');
 
-    const maxMb = parseInt(shopSettings.max_upload_size_mb, 10) || 1024;
+    const maxMb = parseInt(shopSettings.max_upload_size_mb, 10) || 5120;
     const maxBytes = maxMb * 1024 * 1024;
     const errors = [];
     const validFiles = [];
