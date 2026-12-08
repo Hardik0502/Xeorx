@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const storageService = require('../services/storageService');
 const { SUPPORTED_EXTENSIONS, countPdfPagesExact } = require('../utils/printNormalizer');
 
-const MAX_FILE_SIZE_BYTES = (parseInt(process.env.MAX_FILE_SIZE_MB, 10) || 5120) * 1024 * 1024; // Default 5120 MB (5 GB)
+const MAX_FILE_SIZE_BYTES = (parseInt(process.env.MAX_FILE_SIZE_MB, 10) || 10240) * 1024 * 1024; // Default 10240 MB (10 GB)
 
 const uploadDir = storageService.UPLOAD_ROOT;
 const tempChunkDir = storageService.TEMP_CHUNK_DIR;

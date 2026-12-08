@@ -295,7 +295,7 @@ export default function CustomerHome() {
     if (!selectedFiles || selectedFiles.length === 0) return;
     setUploadError('');
 
-    const maxMb = parseInt(shopSettings.max_upload_size_mb, 10) || 5120;
+    const maxMb = parseInt(shopSettings.max_upload_size_mb, 10) || 10240;
     const maxBytes = maxMb * 1024 * 1024;
     const errors = [];
     const validFiles = [];

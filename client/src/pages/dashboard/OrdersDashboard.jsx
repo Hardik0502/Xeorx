@@ -28,11 +28,12 @@ import {
   Play,
   Layers,
 } from 'lucide-react';
-import { orderApi, printerApi } from '../../services/api';
+import { orderApi, printerApi, getApiBaseUrl } from '../../services/api';
 import { getSocket, joinOwnerMonitoring } from '../../services/socket';
 
 export default function OrdersDashboard() {
   const [orders, setOrders] = useState([]);
+  const [cloudStorageWarning, setCloudStorageWarning] = useState(null);
   const [summary, setSummary] = useState({
     total_today: 0,
     pending_count: 0,
@@ -208,6 +209,23 @@ export default function OrdersDashboard() {
     joinOwnerMonitoring();
     fetchPrinters();
     fetchFailedJobs();
+
+    // Inspect backend storage/persistence readiness so owner gets clear notice if running in temporary fallback mode
+    fetch(`${getApiBaseUrl()}/health`)
+      .then((r) => r.json())
+      .then((h) => {
+        if (h?.mode === 'vercel_serverless' && h?.stateStoreMode === 'cloud_store_fallback') {
+          setCloudStorageWarning({
+            lastError: h.lastCloudSyncError || null,
+            kvConfigured: Boolean(h.kvConfigured),
+            blobConfigured: Boolean(h.blobConfigured),
+            s3Configured: Boolean(h.s3Configured),
+          });
+        } else {
+          setCloudStorageWarning(null);
+        }
+      })
+      .catch(() => {});
 
     const socket = getSocket();
 
@@ -582,6 +600,24 @@ export default function OrdersDashboard() {
           </button>
         </div>
       </div>
+
+      {/* Vercel Temporary Fallback Notice (shown only when neither KV/Redis nor Shop Backend is connected) */}
+      {cloudStorageWarning && (
+        <div className="p-4 bg-amber-50 border border-amber-300 rounded-2xl flex items-start gap-3 shadow-2xs">
+          <AlertTriangle className="w-5 h-5 text-amber-700 flex-shrink-0 mt-0.5" />
+          <div className="text-xs text-amber-900 leading-relaxed space-y-1">
+            <div className="font-bold">
+              Temporary Vercel Serverless Memory Mode Active — Orders Will Flicker Until Database/Server Is Connected
+            </div>
+            <p>
+              Vercel has no built-in hard drive or database attached yet (<code>kvConfigured: false</code>, <code>blobConfigured: false</code>). Because Vercel runs multiple temporary containers, orders stored only in container memory disappear & reappear across polls and files over 4 MB cannot upload.
+            </p>
+            <p className="font-semibold">
+              Fix permanently: Run <code>START_SHOP_BACKEND.bat</code> on your Shop PC (for unlimited 2 GB–10 GB uploads, zero flicker, and real printers) OR attach Upstash Redis + Blob/R2 in Vercel Storage.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* KPI Counters */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">

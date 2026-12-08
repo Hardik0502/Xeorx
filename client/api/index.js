@@ -92,7 +92,7 @@ const OFFICE_EXTENSIONS_NEEDING_LIBREOFFICE = new Set([
   '.tiff',
 ]);
 
-const MAX_S3_FILE_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB with S3/R2 or Vercel Blob
+const MAX_S3_FILE_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB with S3/R2 or Vercel Blob
 const MAX_VERCEL_DIRECT_BYTES = 4 * 1024 * 1024; // 4 MB single-request limit on Vercel without Blob/S3
 const AGENT_HEARTBEAT_TTL_MS = 45000;
 const POST_PRINT_DELETE_DELAY_MS = 5 * 60 * 1000; // Auto-delete 5 minutes after successful print

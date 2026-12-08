@@ -163,13 +163,101 @@ function inspectPdfStructure(filePath) {
 }
 
 /**
- * Counts pages in a PDF using pdf-lib page tree traversal.
+ * Disk-seek PDF page counter for massive PDFs (e.g. 2 GB - 6 GB+) so Node never crashes
+ * trying to allocate >2 GiB Buffer via fs.readFileSync.
+ */
+function countLargePdfPagesBySeek(filePath, fileSize) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const readSlice = (offset, length) => {
+      const safeOff = Math.max(0, Math.min(offset, fileSize));
+      const safeLen = Math.max(0, Math.min(length, fileSize - safeOff));
+      const buf = Buffer.alloc(safeLen);
+      if (safeLen > 0) fs.readSync(fd, buf, 0, safeLen, safeOff);
+      return buf;
+    };
+
+    const tailSize = Math.min(fileSize, 131072);
+    const tailText = readSlice(fileSize - tailSize, tailSize).toString('latin1');
+    if (tailText.includes('/Encrypt')) {
+      throw new DocumentProcessingError(
+        'ENCRYPTED_PDF',
+        'This PDF is password-protected/encrypted. Please remove the password before uploading.'
+      );
+    }
+
+    const rootMatch = tailText.match(/\/Root\s+(\d+)\s+\d+\s+R/);
+    const startXrefMatch = tailText.match(/startxref\s+(\d+)/);
+    if (rootMatch && startXrefMatch) {
+      const xrefOffset = parseInt(startXrefMatch[1], 10);
+      if (xrefOffset > 0 && xrefOffset < fileSize) {
+        const xrefText = readSlice(xrefOffset, 65536).toString('latin1');
+        const lines = xrefText.split(/\r?\n/);
+        const objNum = parseInt(rootMatch[1], 10);
+        if (lines[0]?.trim() === 'xref' && lines[1]) {
+          const [firstStr] = lines[1].trim().split(/\s+/);
+          const firstObj = parseInt(firstStr, 10);
+          const idx = objNum - firstObj + 2;
+          if (idx >= 2 && lines[idx] && lines[idx].length >= 10) {
+            const rootOff = parseInt(lines[idx].slice(0, 10), 10);
+            if (!Number.isNaN(rootOff) && rootOff < fileSize) {
+              const catText = readSlice(rootOff, 4096).toString('latin1');
+              const pagesRef = catText.match(/\/Pages\s+(\d+)\s+\d+\s+R/);
+              if (pagesRef) {
+                const pagesObjId = parseInt(pagesRef[1], 10);
+                const pIdx = pagesObjId - firstObj + 2;
+                if (pIdx >= 2 && lines[pIdx] && lines[pIdx].length >= 10) {
+                  const pOff = parseInt(lines[pIdx].slice(0, 10), 10);
+                  if (!Number.isNaN(pOff) && pOff < fileSize) {
+                    const pText = readSlice(pOff, 4096).toString('latin1');
+                    const exactCnt = pText.match(/\/Count\s+(\d+)/);
+                    if (exactCnt) {
+                      const val = parseInt(exactCnt[1], 10);
+                      if (Number.isInteger(val) && val >= 1) return val;
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Fallback scan on tail for uncompressed /Type /Pages .../Count N
+    const matches = [...tailText.matchAll(/\/Type\s*\/Pages\b[\s\S]{0,400}?\/Count\s+(\d+)/g)]
+      .map((m) => parseInt(m[1], 10))
+      .filter((n) => Number.isInteger(n) && n >= 1);
+    if (matches.length > 0) {
+      return Math.max(...matches);
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Counts pages in a PDF using pdf-lib page tree traversal (or disk-seek for >128 MB PDFs).
  * Never returns a silent fallback of 1 for corrupted or password-locked PDFs.
  */
 async function countPdfPagesExact(filePath) {
   inspectPdfStructure(filePath);
 
   const stat = fs.statSync(filePath);
+  if (stat.size > 128 * 1024 * 1024) {
+    const seekCount = countLargePdfPagesBySeek(filePath, stat.size);
+    if (Number.isInteger(seekCount) && seekCount >= 1) {
+      return { pageCount: seekCount, isEncryptedMetadata: false, sizeBytes: stat.size };
+    }
+    if (stat.size > 1536 * 1024 * 1024) {
+      throw new DocumentProcessingError(
+        'PDF_PAGE_COUNT_UNSUPPORTED_STREAM',
+        'PDF exceeds 1.5 GB and uses compressed object streams; re-save with standard PDF/A or PDF 1.4 compatibility to count pages.'
+      );
+    }
+  }
+
   // Read PDF bytes safely (note: PDFDocument.load handles 1,000+ pages cleanly in ~100-300ms)
   const fileBytes = fs.readFileSync(filePath);
 

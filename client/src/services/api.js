@@ -161,7 +161,7 @@ export const uploadApi = {
    * 3. Triggers backend document verification & exact page counting
    */
   uploadSmart: async (file, { onProgress, onStage } = {}) => {
-    const chunkSize = 5 * 1024 * 1024; // 5 MB chunks
+    const chunkSize = 10 * 1024 * 1024; // 10 MB parallel chunks for multi-GB uploads on Shop Backend
     const initRes = await api.post('/upload/init', {
       fileName: file.name,
       fileSizeBytes: file.size,
